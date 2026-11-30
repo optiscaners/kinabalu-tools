@@ -94,6 +94,13 @@ Logs a serial port (box debug output) to a file and to stdout with a PC time sta
 
 [... read more ...](docs/serial_log_with_ts.md)
 
+### `boot_programmer`
+
+Loads a firmware image (Intel HEX) into the Gen2 bootloader over the serial port and writes it to
+the flash, like the BootImagerGen2. Without `--port` it runs against a simulated target.
+
+[... read more ...](docs/boot_programmer.md)
+
 
 ### `lin_send_ldf`
 

@@ -27,6 +27,8 @@ k6u/
   tools/
     firmware_duplicates.py  # firmware_duplicates command
     box_status.py           # box_status command
+    boot_programmer.py      # boot_programmer command
+    bootloader_commands.py  # serial commands of the Gen2 bootloader (used by boot_programmer)
   data/                     # files shipped with the package (test wave file)
 examples/                   # example configuration files
 docs/                       # this documentation
