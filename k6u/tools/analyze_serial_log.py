@@ -15,6 +15,11 @@ Ausgewertete Zeilen (alle Zeilen mit "match ="):
     2026-11-25T14:41:56.056832 : # SamLinCount (4): header = 4990, match = 0, init = 1, error = 0
     2026-11-25T14:41:15.500715 : # ChassisCanCount (1): message = 759083, match = 407342, lost = 0, error = 0
 
+    2026-11-30T07:57:15.541629 : # Core0DebugCount: 38624
+
+Core0DebugCount (Durchläufe der Hauptschleife von Core 0) hat kein match-Feld: der Zählerwert wird als
+message verwendet, match = 0; Summenzeile CORE0.
+
 Klasse = Wort nach "#". Für zwei aufeinanderfolgende Zeilen einer Klasse:
 
     delta_t               = ts2 - ts1
@@ -53,6 +58,9 @@ from datetime import datetime
 LINE_RE = re.compile(
     r"^(?P<ts>\S+)\s*:\s*#\s*(?P<cls>\w+)[^:]*:\s*(?P<fields>.*\bmatch\s*=.*)$")
 FIELD_RE = re.compile(r"(\w+)\s*=\s*(-?\d+)")
+# plain counters without match field, e.g. "# Core0DebugCount: 38624" (main loop passes of core 0)
+COUNTERS = ("Core0DebugCount","canModule0CoreDebugCount")
+COUNTER_RE = re.compile(r"^(?P<ts>\S+)\s*:\s*#\s*(?P<cls>\w+)\s*:\s*(?P<count>-?\d+)\s*$")
 
 GROUPS = (("CAN", "*Can*Count"), ("LIN", "*Lin*Count"))
 MSG_FIELDS = ("message", "header")  # CAN, LIN
@@ -114,7 +122,7 @@ def parse_line(line):
     """Return (ts, cls, msg, match) or None for other lines."""
     m = LINE_RE.match(line.strip())
     if not m:
-        return None
+        return parse_counter_line(line)
     fields = dict((k, int(v)) for k, v in FIELD_RE.findall(m.group("fields")))
     msg = next((fields[f] for f in MSG_FIELDS if f in fields), None)
     if msg is None or "match" not in fields:
@@ -124,6 +132,19 @@ def parse_line(line):
     except ValueError:
         return None
     return ts, m.group("cls"), msg, fields["match"]
+
+
+def parse_counter_line(line):
+    """Return (ts, cls, count, 0) for a plain counter line of COUNTERS or None."""
+    m = COUNTER_RE.match(line.strip())
+    if not m or m.group("cls") not in COUNTERS:
+        return None
+    try:
+        ts = datetime.fromisoformat(m.group("ts"))
+    except ValueError:
+        return None
+    count = int(m.group("count")) & 0xFFFFFFFF  # uint32 printed with %d
+    return ts, m.group("cls"), count, 0
 
 
 def group_of(cls):
@@ -208,6 +229,10 @@ def main():
             if HELLO in line or STATUS_RE.match(line):  # box start message / log header, copied unchanged
                 print(line.rstrip("\r\n"))
                 continue
+            if "Core0DebugCount" in line:
+                # copy absolute counters
+                print(line.rstrip("\r\n"))   
+                #continue             
             if task_load.add(line):
                 continue
             rec = parse_line(line)

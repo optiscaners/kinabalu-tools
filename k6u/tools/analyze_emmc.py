@@ -1,12 +1,13 @@
 """
 analyze_emmc.py - listet über die serielle Schnittstelle alle Dateien im Dateisystem (eMMC)
-einer Edge2-Box mit Größe und Änderungsdatum auf bzw. löscht Dateien.
+einer Edge2-Box mit Größe und Änderungsdatum auf, löscht Dateien, lädt sie herunter oder hoch.
 
 Usage:
 
     analyze_emmc <port> [--ls] [-p <path>] [-o <csvfile>] [options]
     analyze_emmc <port> --rm <pattern>... [-r] [-y] [options]
     analyze_emmc <port> --get [-p <path>] [-x <pattern>]... [-B <n>] [options]
+    analyze_emmc <port> --put <dir|zipfile> [-p <path>] [-x <pattern>]... [-y] [-B <n>] [options]
 
     port            - serial port, e.g. COM6 or /dev/ttyUSB0
     --ls            - list all files with size (default command)
@@ -16,11 +17,13 @@ Usage:
                       * ? [abc], ** = any number of directories, case-insensitive
                       e.g. "/LOG/*.bin", "/**/*.tmp"
     -r              - with --rm: also delete matching directories with their content
-    -y              - with --rm: do not ask for confirmation
+    -y              - with --rm / --put: do not ask for confirmation
     --get           - download all files (below -p) into <BoxSerial>-<YYYYmmdd-HHMM>.zip
-    -x <pattern>    - with --get: exclude matching files / directories (repeatable),
+    -x <pattern>    - with --get / --put: exclude matching files / directories (repeatable),
                       a pattern without '/' matches the name in any directory, e.g. -x "*.bin"
-    -B, --block-size <n> - with --get: bytes per read request (default: baudrate / 20, 512..2048)
+    --put <source>  - copy all files of a local directory or zip file into the box file system
+                      (below -p), directories are created, existing files are overwritten
+    -B, --block-size <n> - with --get / --put: bytes per read / write request (default: baudrate / 20, max. 512)
     -b <baudrate>   - baudrate to connect with, default 115200
     -f              - switch to the fast baudrate (BaudRateSet) after connecting, back to -b at the end
     --fast-baudrate <n> - baudrate for -f (default: 1500000)
@@ -36,7 +39,8 @@ Protokoll (wie ServiceToolGen2 / OptiScan):
     Response: same command id, on failure command id Error (0xEE00) + failed id + text
 
 Ablauf: ModeGet -> ModeSet(FileSystem) -> MountGet/Mount -> rekursiv FileSystemList und
-FileSystemStatusGet je Datei (bzw. FileSystemUnlink, FileSystemReadStart/Read)
+FileSystemStatusGet je Datei (bzw. FileSystemUnlink, FileSystemReadStart/Read,
+FileSystemMkdir/WriteStart/Write/WriteEnd)
 -> ModeSet(vorheriger Mode).
 """
 
@@ -45,6 +49,7 @@ import argparse
 import base64
 import csv
 import fnmatch
+import os
 import struct
 import sys
 import time
@@ -64,6 +69,7 @@ FRAME_TYPE_BASE64 = ord("$")
 MODE_NORMAL = 0x10
 MODE_FILE_SYSTEM = 0x20
 MODE_FILE_SYSTEM_READ = 0x21
+MODE_FILE_SYSTEM_WRITE = 0x22
 MODE_NAMES = {0x00: "None", 0x10: "Normal", 0x20: "FileSystem", 0x21: "FileSystemRead",
               0x22: "FileSystemWrite", 0x30: "Trace"}
 
@@ -85,9 +91,13 @@ CMD_FS_MOUNT = _cmd(MODE_FILE_SYSTEM, 0x05)
 CMD_FS_MOUNT_GET = _cmd(MODE_FILE_SYSTEM, 0x06)
 CMD_FS_LIST = _cmd(MODE_FILE_SYSTEM, 0x0A)
 CMD_FS_STATUS_GET = _cmd(MODE_FILE_SYSTEM, 0x0C)
+CMD_FS_MKDIR = _cmd(MODE_FILE_SYSTEM, 0x11)
 CMD_FS_UNLINK = _cmd(MODE_FILE_SYSTEM, 0x13)
 CMD_FS_READ_START = _cmd(MODE_FILE_SYSTEM, 0x20)
+CMD_FS_WRITE_START = _cmd(MODE_FILE_SYSTEM, 0x21)
 CMD_FS_READ = _cmd(MODE_FILE_SYSTEM_READ, 0x20)
+CMD_FS_WRITE = _cmd(MODE_FILE_SYSTEM_WRITE, 0x21)
+CMD_FS_WRITE_END = _cmd(MODE_FILE_SYSTEM_WRITE, 0x22)
 
 # flash sections (OptiScan/Commands/CommandFlashSection.h)
 FLASH_SERIAL_NUMBER = 0x00000000
@@ -401,6 +411,37 @@ class Edge2Device:
                 self.set_mode(MODE_FILE_SYSTEM)
         return bytes(data)
 
+    def mkdir(self, path):
+        self.request(CMD_FS_MKDIR, pack_string(path)).end()
+
+    def write_file(self, path, data, block_size, progress=None):
+        """Write a whole file (created or overwritten). The box is in mode FileSystemWrite during the
+        transfer; FileSystemWriteEnd closes the file and switches back to FileSystem (also on error /
+        Ctrl-C, not after a timeout: the box does not answer then)."""
+        # response id of FileSystemWriteStart is FileSystemWrite (offset), file size is set to the offset
+        r = self.request(CMD_FS_WRITE_START, pack_string(path) + struct.pack("<Q", 0), resp_id=CMD_FS_WRITE)
+        timed_out = False
+        try:
+            offset = r.u64()
+            r.end()
+            if offset != 0:
+                raise ValueError(f"write {path}: start offset {offset}, expected 0")
+            for pos in range(0, len(data), block_size):
+                block = data[pos:pos + block_size]
+                r = self.request(CMD_FS_WRITE, block)  # answer: file position after the block
+                offset = r.u64()
+                r.end()
+                if offset != pos + len(block):
+                    raise ValueError(f"write {path}: offset {offset}, expected {pos + len(block)}")
+                if progress:
+                    progress(offset)
+        except TimeoutError:
+            timed_out = True
+            raise
+        finally:
+            if not timed_out:
+                self.request(CMD_FS_WRITE_END).end()  # closes the file, back to mode FileSystem
+
 
 @dataclass
 class FileEntry:
@@ -667,6 +708,147 @@ def do_get(dev, args, serial_no):
         raise DeviceError(f"{len(errors)} file(s) could not be read: {', '.join(errors)}")
 
 
+def read_source(source):
+    """Return ([relative dir], [(relative path, data)]) of a local directory or zip file, paths with
+    '/' separators, directories sorted parents first. Unsafe zip paths (absolute, '..') are rejected."""
+    dirs, files = [], []
+    if os.path.isdir(source):
+        for root, subdirs, names in os.walk(source):
+            subdirs.sort()
+            rel = os.path.relpath(root, source).replace(os.sep, PATH_SEP)
+            rel = "" if rel == "." else rel
+            if rel:
+                dirs.append(rel)
+            for name in sorted(names):
+                with open(os.path.join(root, name), "rb") as f:
+                    files.append(((rel + PATH_SEP if rel else "") + name, f.read()))
+    elif zipfile.is_zipfile(source):
+        with zipfile.ZipFile(source) as zf:
+            for info in zf.infolist():
+                name = info.filename.replace("\\", PATH_SEP)
+                segs = [s for s in name.split(PATH_SEP) if s and s != "."]
+                if name.startswith(PATH_SEP) or ":" in name or ".." in segs:
+                    raise ValueError(f"{source}: unsafe path in zip file: {info.filename}")
+                if not segs:
+                    continue
+                if info.is_dir():
+                    dirs.append(PATH_SEP.join(segs))
+                else:
+                    files.append((PATH_SEP.join(segs), zf.read(info)))
+                    # parent directories (a zip file does not always contain directory entries)
+                    dirs.extend(PATH_SEP.join(segs[:i]) for i in range(1, len(segs)))
+    else:
+        raise ValueError(f"{source}: neither a directory nor a zip file")
+    return sorted(set(dirs), key=lambda d: (d.count(PATH_SEP), d)), files
+
+
+def do_put(dev, args):
+    dirs, files = read_source(args.put)
+
+    def target(rel):
+        return join_path(args.path, rel)
+
+    # exclude patterns (-x) are matched against the box path; an excluded directory excludes its content
+    excluded = []
+
+    def skip(path):
+        if any(path.startswith(e + PATH_SEP) for e in excluded):
+            return True
+        if any(path_matches(p, path) for p in args.exclude or ()):
+            excluded.append(path)
+            return True
+        return False
+
+    dirs = [d for d in dirs if not skip(target(d))]
+    files = [(rel, data) for rel, data in files if not skip(target(rel))]
+    if excluded:
+        print(f"\nExcluded {len(excluded)} entries:")
+        for p in excluded:
+            print(f"  {p}")
+    if not files and not dirs:
+        print("nothing to copy")
+        return
+
+    existing = set()  # files already on the box (overwritten)
+    for rel, _ in files:
+        try:
+            ftype, _, _ = dev.file_status(target(rel))
+        except DeviceError:
+            continue  # does not exist
+        if ftype == TYPE_DIRECTORY:
+            raise DeviceError(f"{target(rel)} is a directory on the box")
+        existing.add(rel)
+
+    total = sum(len(data) for _, data in files)
+    print()
+    print(f"{'SIZE':>12}  {'':<9}  PATH")
+    for rel, data in files:
+        print(f"{len(data):>12}  {'overwrite' if rel in existing else 'new':<9}  {target(rel)}")
+    summary = f"{len(files)} files ({total} bytes, {len(existing)} overwritten) into {args.path}"
+    if not args.yes:
+        answer = input(f"\nCopy {summary}? [y/N] ").strip().lower()
+        if answer not in ("y", "yes", "j", "ja"):
+            print("nothing copied")
+            return
+
+    # create missing directories (parents first); an existing directory is not an error
+    created = 0
+    base_segs = [s for s in args.path.split(PATH_SEP) if s]  # target directory -p and its parents
+    base_dirs = [PATH_SEP + PATH_SEP.join(base_segs[:i]) for i in range(1, len(base_segs) + 1)]
+    for path in base_dirs + [target(d) for d in dirs]:
+        try:
+            dev.mkdir(path)
+            created += 1
+            print(f"created {path}")
+        except DeviceError as e:
+            try:
+                ftype, _, _ = dev.file_status(path)
+            except DeviceError:
+                raise e from None
+            if ftype != TYPE_DIRECTORY:
+                raise DeviceError(f"{path} exists on the box and is not a directory") from e
+
+    block_size = args.block_size or min(MAX_BLOCK_SIZE, max(512, dev.ser.baudrate // 20))
+    print(f"\nUploading {len(files)} files, {total} bytes (block size {block_size})\n")
+    done_bytes = 0
+    n_ok = 0
+    errors = []
+    t_start = time.monotonic()
+    complete = False
+    try:
+        for i, (rel, data) in enumerate(files, 1):
+            path = target(rel)
+            prefix = f"[{i}/{len(files)}] {path}"
+            size = len(data)
+
+            def progress(n, prefix=prefix, size=size):
+                pct = 100 * n // size if size else 100
+                print(f"\r{prefix}  {n}/{size} bytes ({pct}%)", end="", flush=True)
+
+            try:
+                dev.write_file(path, data, block_size, progress)
+                _, size, _ = dev.file_status(path)
+            except DeviceError as ex:
+                print(f"\r{prefix}  error: {ex}")
+                errors.append(path)
+                continue
+            if size != len(data):
+                print(f"\r{prefix}  error: size on box {size}, expected {len(data)}")
+                errors.append(path)
+                continue
+            done_bytes += len(data)
+            n_ok += 1
+            print(f"\r{prefix}  {len(data)} bytes ok")
+        complete = True
+    finally:
+        secs = time.monotonic() - t_start
+        rate = done_bytes / secs / 1024 if secs > 0 else 0
+        print(f"\n{n_ok} of {len(files)} files, {done_bytes} bytes in {secs:.0f} s ({rate:.1f} KiB/s) written, "
+              f"{created} directories created" + ("" if complete else "  -- INCOMPLETE (aborted)"))
+    if errors:
+        raise DeviceError(f"{len(errors)} file(s) could not be written: {', '.join(errors)}")
+
+
 def write_csv(path, entries):
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f, delimiter=";")
@@ -677,7 +859,8 @@ def write_csv(path, entries):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="List or delete files of the Edge2 box file system (eMMC) via serial port.")
+        description="List, delete, download or upload files of the Edge2 box file system (eMMC) "
+                    "via serial port.")
     parser.add_argument("port", help="serial port, e.g. COM6 or /dev/ttyUSB0")
     cmd = parser.add_mutually_exclusive_group()
     cmd.add_argument("--ls", action="store_true", help="list all files with size (default)")
@@ -686,17 +869,22 @@ def parse_args():
                           "** = any number of directories, case-insensitive, e.g. \"/LOG/*.bin\"")
     cmd.add_argument("--get", action="store_true",
                      help="download all files (below -p) into <BoxSerial>-<YYYYmmdd-HHMM>.zip")
+    cmd.add_argument("--put", metavar="SOURCE",
+                     help="copy all files of a local directory or zip file into the box file system (below -p); "
+                          "directories are created, existing files are overwritten")
     parser.add_argument("-p", "--path", default=PATH_SEP,
-                        help="--ls/--get: start directory on the box (default: %(default)s)")
+                        help="--ls/--get: start directory on the box, --put: target directory "
+                             "(default: %(default)s)")
     parser.add_argument("-x", "--exclude", action="append", metavar="PATTERN",
-                        help="--get: do not download files / directories matching the pattern (repeatable); "
+                        help="--get/--put: skip files / directories whose box path matches the pattern "
+                             "(repeatable); "
                              "wildcards as --rm, a pattern without '/' matches the name in any directory")
     parser.add_argument("-B", "--block-size", type=int,
-                        help="--get: bytes per read request (default: baudrate / 20, 512..2048)")
+                        help="--get/--put: bytes per read / write request (default: baudrate / 20, max. 512)")
     parser.add_argument("-o", "--csv", help="--ls: additionally write the list to this CSV file")
     parser.add_argument("-r", "--recursive", action="store_true",
                         help="--rm: also delete matching directories with their content")
-    parser.add_argument("-y", "--yes", action="store_true", help="--rm: do not ask for confirmation")
+    parser.add_argument("-y", "--yes", action="store_true", help="--rm/--put: do not ask for confirmation")
     parser.add_argument("-b", "--baudrate", type=int, default=115200,
                         help="baudrate to connect with (default: %(default)s)")
     parser.add_argument("-f", "--fast", action="store_true",
@@ -756,6 +944,8 @@ def main():
             do_rm(dev, args)
         elif args.get:
             do_get(dev, args, serial_no)
+        elif args.put:
+            do_put(dev, args)
         else:
             do_ls(dev, args)
     except KeyboardInterrupt:

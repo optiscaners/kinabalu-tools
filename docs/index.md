@@ -9,7 +9,7 @@
 | [firmware_duplicates](firmware_duplicates.md) | Report copied/modified source files across a firmware tree |
 | [box_status](box_status.md) | Monitor the MQTT online status of boxes (htop-like view) |
 | [task_monitor](task_monitor.md) | Decode task monitor dumps (watchdog state, log id call stack) |
-| [analyze_emmc](analyze_emmc.md) | List all files of the Edge2 box file system (eMMC) with size via serial port |
+| [analyze_emmc](analyze_emmc.md) | List, delete, download (zip) or upload (directory / zip) files of the Edge2 box file system (eMMC) via serial port |
 | [analyze_serial_log](analyze_serial_log.md) | Message and match rates per second of the CAN / LIN counters in a box serial log |
 | [serial_log_with_ts](serial_log_with_ts.md) | Log a serial port to a file with a PC time stamp on every line |
 | [boot_programmer](boot_programmer.md) | Load a firmware image (Intel HEX) into the Gen2 bootloader via serial port |

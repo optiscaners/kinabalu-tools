@@ -2,7 +2,8 @@
 
 Lists every file of the Edge2 box file system (eMMC) with size and modification date via the
 serial port, followed by the cumulated size and file count per directory. Can also delete
-files selected by wildcard patterns, or download all files into a zip file.
+files selected by wildcard patterns, download all files into a zip file, or copy the files of a
+local directory or zip file onto the box.
 
 Uses the same OptiScan base64 protocol as the ServiceTool
 (`edge2/Desktop/ServiceToolGen2`).
@@ -13,20 +14,22 @@ Uses the same OptiScan base64 protocol as the ServiceTool
 analyze_emmc <port> [--ls] [-p <path>] [-o <csvfile>] [options]
 analyze_emmc <port> --rm <pattern>... [-r] [-y] [options]
 analyze_emmc <port> --get [-p <path>] [-x <pattern>]... [-B <n>] [options]
+analyze_emmc <port> --put <dir|zipfile> [-p <path>] [-x <pattern>]... [-y] [-B <n>] [options]
 ```
 
 | Option | Meaning |
 |---|---|
 | `<port>` | Serial port, e.g. `COM6` or `/dev/ttyUSB0` |
 | `--ls` | List all files with size (default command) |
-| `-p <path>` | `--ls` / `--get`: start directory on the box (default: `/`) |
+| `-p <path>` | `--ls` / `--get`: start directory on the box, `--put`: target directory on the box (default: `/`) |
 | `-o <csvfile>` | `--ls`: additionally write the list as CSV (`path;type;size;modified`) |
 | `--rm <pattern>...` | Delete files matching one or more patterns (see below) |
 | `-r` | `--rm`: also delete matching directories with their content |
-| `-y` | `--rm`: do not ask for confirmation |
+| `-y` | `--rm` / `--put`: do not ask for confirmation |
 | `--get` | Download all files (below `-p`) into `<BoxSerial>-<YYYYmmdd-HHMM>.zip` |
-| `-x <pattern>` | `--get`: exclude matching files / directories (repeatable, see below) |
-| `-B`, `--block-size <n>` | `--get`: bytes per read request (default: baudrate / 20, at least 512, at most 2048) |
+| `--put <source>` | Copy all files of a local directory or zip file onto the box (below `-p`, see below) |
+| `-x <pattern>` | `--get` / `--put`: exclude matching files / directories (repeatable, see below) |
+| `-B`, `--block-size <n>` | `--get` / `--put`: bytes per read / write request (default: baudrate / 20, at least 512, at most 2048) |
 | `-b <baudrate>` | Baudrate to connect with (default: 115200) |
 | `-f` | Switch the box to the fast baudrate after connecting, back to `-b` at the end (see below) |
 | `--fast-baudrate <n>` | Baudrate for `-f` (default: 1500000) |
@@ -111,6 +114,30 @@ Exclude patterns (`-x`, repeatable) use the same wildcards as `--rm`:
 - The transfer rate is limited by the baudrate: at 115200 baud roughly 8 KiB/s. Use `-f` for
   larger downloads.
 
+## Uploading files (`--put`)
+
+```sh
+analyze_emmc COM6 --put backup                          # directory backup/ -> /
+analyze_emmc COM6 --put 000000003004-20261123-1436.zip  # zip file (e.g. from --get) -> /
+analyze_emmc COM6 --put cfg -p /CONFIG -x "*.bak" -f    # cfg/ -> /CONFIG, without .bak files
+```
+
+- The content of the directory / zip file is copied below `-p`: `backup/LOG/a.bin` becomes
+  `/LOG/a.bin`, with `-p /CONFIG` it becomes `/CONFIG/LOG/a.bin`. A zip file from `--get` can be
+  written back unchanged.
+- Missing directories (also `-p` itself and empty directories of the source) are created with
+  `FileSystemMkdir`; existing directories are kept.
+- Existing files are overwritten. The files are listed first with `new` / `overwrite`, the copy
+  needs a confirmation `y` (skip with `-y`). Nothing is deleted on the box.
+- `-x` patterns are matched against the **box path** (after `-p`), with the same wildcards as for
+  `--get`; an excluded directory is skipped with its content.
+- After each file the size on the box is checked (`FileSystemStatusGet`).
+- A file that cannot be written is reported and skipped, the other files are still copied;
+  exit code is 1.
+- The modification date on the box is the box time of the write (the protocol cannot set it).
+- Zip entries with absolute paths or `..` are rejected before anything is written.
+- The local path is not checked for Git Bash conversion, only the box paths.
+
 ## Fast baudrate (`-f`)
 
 ```sh
@@ -142,7 +169,10 @@ The default block size for `--get` is limited to 2048 bytes (larger blocks faile
 4. Recursively `FileSystemList` per directory and `FileSystemStatusGet` per file;
    for `--rm` then `FileSystemUnlink` per file / directory;
    for `--get` per file `FileSystemReadStart` (switches the box to mode `FileSystemRead`),
-   `FileSystemRead` until a block is shorter than the block size, then `ModeSet(FileSystem)`
+   `FileSystemRead` until a block is shorter than the block size, then `ModeSet(FileSystem)`;
+   for `--put` `FileSystemMkdir` per missing directory, per file `FileSystemWriteStart(path, 0)`
+   (switches to mode `FileSystemWrite`, truncates the file), `FileSystemWrite` per block,
+   `FileSystemWriteEnd` (closes the file, back to `FileSystem`) and `FileSystemStatusGet`
 5. `ModeSet(<previous mode>)` (also after an error or Ctrl-C), unless `--keep-mode`
 6. With `-f`: `BaudRateSet(<-b>)`
 
@@ -167,6 +197,10 @@ The default block size for `--get` is limited to 2048 bytes (larger blocks faile
 | BaudRateList / BaudRateSet | `0x1000` / `0x1100` (parameter: baudrate uint32) |
 | FileSystemReadStart | `0x2020` (response id is `FileSystemRead`) |
 | FileSystemRead | `0x2021` |
+| FileSystemMkdir | `0x1120` (parameter: path) |
+| FileSystemWriteStart | `0x2120` (path, offset uint64; response id is `FileSystemWrite` + offset) |
+| FileSystemWrite | `0x2122` (raw data; response: file position uint64) |
+| FileSystemWriteEnd | `0x2222` |
 
 Other frames (debug output, log messages) received in between are ignored.
 
