@@ -55,11 +55,14 @@ from datetime import datetime
 
 # == globals ==
 
+# "# <Class> (<n>): ..." - strict, so a garbled class name (e.g. "H2TankCanFdCou nt", lost / inserted
+# characters on the serial line) does not create a new class
 LINE_RE = re.compile(
-    r"^(?P<ts>\S+)\s*:\s*#\s*(?P<cls>\w+)[^:]*:\s*(?P<fields>.*\bmatch\s*=.*)$")
+    r"^(?P<ts>\S+)\s*:\s*#\s*(?P<cls>\w+)\s*(?:\(\d+\))?\s*:\s*(?P<fields>.*\bmatch\s*=.*)$")
+STALE_BLOCKS = 2  # a class missing in this many blocks in a row is no longer expected in a block
 FIELD_RE = re.compile(r"(\w+)\s*=\s*(-?\d+)")
 # plain counters without match field, e.g. "# Core0DebugCount: 38624" (main loop passes of core 0)
-COUNTERS = ("Core0DebugCount","canModule0CoreDebugCount")
+COUNTERS = ("Core0DebugCount", "Core0TaskDelayCount", "canModule0CoreDebugCount")
 COUNTER_RE = re.compile(r"^(?P<ts>\S+)\s*:\s*#\s*(?P<cls>\w+)\s*:\s*(?P<count>-?\d+)\s*$")
 
 GROUPS = (("CAN", "*Can*Count"), ("LIN", "*Lin*Count"))
@@ -166,27 +169,54 @@ class Analyzer:
         self.block = {}          # cls -> (ts2, msg_rate, match_rate) of the current block
         self.block_ts = None
         self.reset_reported = False
+        self.seen = set()        # classes with a line in the current block (also without a rate)
+        self.misses = {}         # cls -> number of blocks in a row without a line of the class
 
     def out(self, *cols):
         print(self.sep.join(str(c) for c in cols))
 
-    def flush_block(self):
+    @staticmethod
+    def skipped(ts, lineno, text):
+        """Report a skipped block: as comment line in the output (log line format) and on stderr."""
+        print(f"{ts.isoformat()} : # skipped: line {lineno}: {text}")
+        print(f"line {lineno}: {text}", file=sys.stderr)
+
+    def flush_block(self, lineno=None):
+        """lineno: line that starts the next block (None at the end of the log)."""
         # sums only for complete blocks (not after a counter reset / at the end of the log)
-        if self.block and set(self.block) >= set(self.last):
+        complete = set(self.block) >= set(self.last)
+        if self.block and complete:
             for name, _ in GROUPS:
                 rates = [(r[1], r[2]) for c, r in self.block.items() if group_of(c) == name]
                 if rates:
                     self.out(self.block_ts.isoformat(), name,
                              fmt_rate(sum(r[0] for r in rates)), fmt_rate(sum(r[1] for r in rates)))
+        elif self.block and lineno is not None and not self.reset_reported:
+            missing = ", ".join(sorted(set(self.last) - set(self.block)))
+            self.skipped(self.block_ts, lineno, f"block incomplete (missing: {missing}), sums skipped")
+        if lineno is not None and self.seen:
+            # a class that is missing in several blocks (e.g. it was created by a garbled line)
+            # no longer blocks the sums; a class missing once keeps its last value (rate over 2 blocks)
+            for cls in set(self.last) - self.seen:
+                self.misses[cls] = self.misses.get(cls, 0) + 1
+                if self.misses[cls] >= STALE_BLOCKS:
+                    print(f"line {lineno}: {cls}: missing in {STALE_BLOCKS} blocks, no longer expected",
+                          file=sys.stderr)
+                    del self.last[cls]
+                    del self.misses[cls]
+            for cls in self.seen:
+                self.misses.pop(cls, None)
         self.block = {}
         self.block_ts = None
         self.reset_reported = False
+        self.seen = set()
 
     def add(self, ts, cls, msg, match, lineno):
         prev = self.last.get(cls)
         self.last[cls] = (ts, msg, match)
-        if cls in self.block:
-            self.flush_block()
+        if cls in self.seen:
+            self.flush_block(lineno)
+        self.seen.add(cls)
         if prev is None:
             return
         ts1, msg1, match1 = prev
@@ -196,7 +226,7 @@ class Analyzer:
             return
         if msg < msg1 or match < match1:
             if not self.reset_reported:
-                print(f"line {lineno}: {cls}: counter reset (box restart?), block skipped", file=sys.stderr)
+                self.skipped(ts, lineno, f"{cls}: counter reset (box restart?), block skipped")
                 self.reset_reported = True
             return
         msg_rate = (msg - msg1) / dt
@@ -206,7 +236,7 @@ class Analyzer:
         if not self.sums_only:
             self.out(ts.isoformat(), cls, fmt_rate(msg_rate), fmt_rate(match_rate))
         if set(self.block) >= set(self.last):
-            self.flush_block()  # all classes of the block received
+            self.flush_block(lineno)  # all classes of the block received
 
 
 def parse_args():
