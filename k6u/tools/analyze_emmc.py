@@ -6,7 +6,7 @@ Usage:
 
     analyze_emmc <port> [--ls] [-p <path>] [-o <csvfile>] [options]
     analyze_emmc <port> --rm <pattern>... [-r] [-y] [options]
-    analyze_emmc <port> --get [-p <path>] [-x <pattern>]... [-B <n>] [options]
+    analyze_emmc <port> --get [<zipfile>] [-p <path>] [-x <pattern>]... [-B <n>] [options]
     analyze_emmc <port> --put <dir|zipfile> [-p <path>] [-x <pattern>]... [-y] [-B <n>] [options]
 
     port            - serial port, e.g. COM6 or /dev/ttyUSB0
@@ -18,7 +18,10 @@ Usage:
                       e.g. "/LOG/*.bin", "/**/*.tmp"
     -r              - with --rm: also delete matching directories with their content
     -y              - with --rm / --put: do not ask for confirmation
-    --get           - download all files (below -p) into <BoxSerial>-<YYYYmmdd-HHMM>.zip
+    --get [<zipfile>] - download all files (below -p) into <zipfile>
+                      (default: <BoxSerial>-<YYYYmmdd-HHMM>.zip). If <zipfile> exists, files
+                      already contained with the same size as on the box are skipped, entries
+                      with a different size are replaced (resume an aborted download)
     -x <pattern>    - with --get / --put: exclude matching files / directories (repeatable),
                       a pattern without '/' matches the name in any directory, e.g. -x "*.bin"
     --put <source>  - copy all files of a local directory or zip file into the box file system
@@ -646,6 +649,49 @@ def zip_date_time(mtime):
     return dt.timetuple()[:6]
 
 
+def prepare_resume_zip(zip_name, files):
+    """Prepare an existing zip file of an aborted --get for resuming.
+
+    Returns (zip open mode, set of entry names in the zip, set of names of files to skip).
+    A file is skipped if the zip contains it with the same size as on the box. Entries of files
+    that are downloaded again (size differs, duplicates) are removed from the zip first."""
+    if not os.path.exists(zip_name) or os.path.getsize(zip_name) == 0:
+        return "w", set(), set()
+    if not zipfile.is_zipfile(zip_name):
+        raise ValueError(f"{zip_name}: not a (complete) zip file, cannot resume")
+    wanted = {e.path.lstrip(PATH_SEP): e.size for e in files}
+    try:
+        with zipfile.ZipFile(zip_name) as zf:
+            infos = zf.infolist()
+            keep, stale = [], []
+            done = set()
+            for info in infos:
+                name = info.filename
+                if name in wanted and not info.is_dir():
+                    if info.file_size == wanted[name] and name not in done:
+                        done.add(name)
+                    else:
+                        stale.append(info)
+                        continue
+                keep.append(info)
+            if stale:
+                print(f"\nRemoving {len(stale)} entries with a different size from {zip_name}:")
+                for info in stale:
+                    print(f"  {info.filename} ({info.file_size} bytes, on box {wanted[info.filename]})")
+                tmp_name = zip_name + ".tmp"
+                with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+                    for info in keep:
+                        new = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                        new.compress_type = info.compress_type
+                        new.external_attr = info.external_attr
+                        dst.writestr(new, zf.read(info))
+        if stale:
+            os.replace(tmp_name, zip_name)
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"{zip_name}: {e}") from e
+    return "a", {info.filename for info in keep}, done
+
+
 def do_get(dev, args, serial_no):
     excluded = []
 
@@ -661,9 +707,15 @@ def do_get(dev, args, serial_no):
         print(f"\nExcluded {len(excluded)} entries:")
         for p in excluded:
             print(f"  {p}")
-    files = [e for e in entries if not e.is_dir]
+    all_files = [e for e in entries if not e.is_dir]
+    zip_name = args.get or f"{serial_no}-{datetime.now():%Y%m%d-%H%M}.zip"
+    zip_mode, zip_names, present = prepare_resume_zip(zip_name, all_files)
+    files = [e for e in all_files if e.path.lstrip(PATH_SEP) not in present]
+    if present:
+        skipped_bytes = sum(e.size for e in all_files if e.path.lstrip(PATH_SEP) in present)
+        print(f"\nResuming {zip_name}: skipping {len(present)} files ({skipped_bytes} bytes) "
+              "already contained with the same size")
     total = sum(e.size for e in files)
-    zip_name = f"{serial_no}-{datetime.now():%Y%m%d-%H%M}.zip"
     block_size = args.block_size or min(MAX_BLOCK_SIZE, max(512, dev.ser.baudrate // 20))
     print(f"\nDownloading {len(files)} files, {total} bytes into {zip_name} (block size {block_size})\n")
 
@@ -672,7 +724,7 @@ def do_get(dev, args, serial_no):
     errors = []
     t_start = time.monotonic()
     complete = False
-    with zipfile.ZipFile(zip_name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(zip_name, zip_mode, compression=zipfile.ZIP_DEFLATED) as zf:
         try:
             for i, e in enumerate(files, 1):
                 prefix = f"[{i}/{len(files)}] {e.path}"
@@ -698,8 +750,9 @@ def do_get(dev, args, serial_no):
         finally:
             # empty directories are stored as directory entries
             for d in (e for e in entries if e.is_dir):
-                if not any(f.path.startswith(d.path + PATH_SEP) for f in files):
-                    zf.writestr(zipfile.ZipInfo(d.path.lstrip(PATH_SEP) + "/", date_time=(1980, 1, 1, 0, 0, 0)), b"")
+                name = d.path.lstrip(PATH_SEP) + "/"
+                if name not in zip_names and not any(f.path.startswith(d.path + PATH_SEP) for f in all_files):
+                    zf.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), b"")
             secs = time.monotonic() - t_start
             rate = done_bytes / secs / 1024 if secs > 0 else 0
             print(f"\n{n_ok} of {len(files)} files, {done_bytes} bytes in {secs:.0f} s ({rate:.1f} KiB/s) "
@@ -867,8 +920,10 @@ def parse_args():
     cmd.add_argument("--rm", nargs="+", metavar="PATTERN",
                      help="delete files matching the pattern(s); wildcards * ? [..] per path segment, "
                           "** = any number of directories, case-insensitive, e.g. \"/LOG/*.bin\"")
-    cmd.add_argument("--get", action="store_true",
-                     help="download all files (below -p) into <BoxSerial>-<YYYYmmdd-HHMM>.zip")
+    cmd.add_argument("--get", nargs="?", const="", metavar="ZIPFILE",
+                     help="download all files (below -p) into ZIPFILE (default: <BoxSerial>-<YYYYmmdd-HHMM>.zip); "
+                          "if ZIPFILE exists, files contained with the same size as on the box are skipped "
+                          "(resume an aborted download)")
     cmd.add_argument("--put", metavar="SOURCE",
                      help="copy all files of a local directory or zip file into the box file system (below -p); "
                           "directories are created, existing files are overwritten")
@@ -942,7 +997,7 @@ def main():
             dev.mount()
         if args.rm:
             do_rm(dev, args)
-        elif args.get:
+        elif args.get is not None:
             do_get(dev, args, serial_no)
         elif args.put:
             do_put(dev, args)
