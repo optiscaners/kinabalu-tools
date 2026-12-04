@@ -23,6 +23,7 @@ boot_programmer <hex_file> [--port <port>] [--command-buffer-size <n>]
 | `--retries <n>` | Retries per chunk after a transfer error (default: 3) |
 | `--no-verify` | Do not read back and compare the staged image before writing it to flash |
 | `--ignore-id` | Do not check that the target id is `Bootloader Gen2` |
+| `-v`, `--verbose` | Dump every frame (`TX` / `RX`), target text and log output and one line per chunk; without `-v` a progress bar is shown for sending and verifying |
 | `-h` | Show help |
 
 Only 115200 and 1500000 baud are supported by the bootloader.
@@ -38,17 +39,26 @@ boot_programmer Firmware.hex --port COM6
 Parsed 258 HEX records into 5398 boot-image bytes.
 Connecting to COM6...
 Probing target baud rates...
-Connected at 115200 bps, target id '...'
+Opening serial port COM6 at 115200 bps
+Connected at 115200 bps, target id 'Bootloader Gen2'
 Switching target baud rate to 1500000 bps...
 Reconnected at 1500000 bps
-Target command-buffer size: 256 bytes
-Maximum binary chunk size: 179 bytes
+Target command-buffer size: 8192 bytes
+Maximum binary chunk size: 6131 bytes
+Chunk size limited to 512 bytes (--max-chunk-size)
 Resetting target boot-image source...
-Sending chunk at offset 0 (179 bytes)
-...
+Sending boot image...
+Sending   [########################################] 100% 5398/5398 bytes 12.3 KiB/s
+Verifying staged boot image...
+Verifying [########################################] 100% 5398/5398 bytes 40.1 KiB/s
+Staged boot image verified (5398 bytes)
 Writing staged boot image to target flash...
 Boot image programming complete.
 ```
+
+With `-v` the progress bars are replaced by one line per chunk / verify block
+(`Sending chunk at offset 0 (512 bytes, 0%)`), and every frame is dumped. Retry and mismatch
+messages are always shown.
 
 ## Prerequisites
 
@@ -106,8 +116,8 @@ The serial commands are in `k6u/tools/bootloader_commands.py` and follow
   before the flash is written; on a mismatch nothing is written.
 - If the verify passes and `WriteBootImageToFlash` still answers `loading boot image failed`, check
   the bootloader start messages for `getting boot image sram memory failed` (no SRAM for the image).
-- `TX` / `RX` lines show the Base64 text of every frame, shortened to 100 characters.
-- Text output of the firmware on the same port (e.g. `# create /auto/_coco`) is printed as
-  `target text:` and skipped while waiting for the answer.
+- With `-v`, `TX` / `RX` lines show the Base64 text of every frame, shortened to 100 characters.
+- Text output of the firmware on the same port (e.g. `# create /auto/_coco`) is skipped while
+  waiting for the answer; with `-v` it is printed as `target text:`, `Log` frames as `target log:`.
 - The serial port is always closed at the end, also after an error.
 - Tested on an Edge2 V2.9a box (Bootloader Gen2, COM port at 1.5 Mbit/s, `--max-chunk-size 512`).

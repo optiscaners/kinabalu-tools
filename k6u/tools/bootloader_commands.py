@@ -212,7 +212,8 @@ class ProtocolSerialDevice:
             if self.verbose:
                 print(f"  RX {_shorten(response_frame[response_frame.rfind(b'$') + 1:-1].decode('ascii'))}")
             if response_id == CommandId.LOG:
-                print(f"  target log: {data.decode('latin-1', 'replace')}")
+                if self.verbose:
+                    print(f"  target log: {data.decode('latin-1', 'replace')}")
                 continue
             if response_id == CommandId.ERROR:
                 failed_id = struct.unpack_from("<H", data)[0] if len(data) >= 2 else command_id

@@ -13,6 +13,8 @@ Usage:
     --connect-baud-rates    - baud rates tried in this order (default: 115200 1500000)
     --init-baud-rate        - baud rate used after connecting (default: 1500000)
     --no-baud-rate-switch   - keep the baud rate used to connect
+    -v, --verbose           - dump every frame (TX / RX), target text / log output and each chunk;
+                              without -v a progress bar is shown for the transfer and the verify
 
 Ablauf wie im BootImagerGen2: Verbinden (GetId), Baudrate umschalten, Command-Buffer-Größe
 abfragen, ResetBootImageSource, AddToBootImageSource in Blöcken, WriteBootImageToFlash.
@@ -21,6 +23,7 @@ Die seriellen Kommandos des Targets stehen in bootloader_commands.py.
 import argparse
 import struct
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +43,53 @@ from k6u.tools.bootloader_commands import (
     encode_string,
     maximum_chunk_size,
 )
+
+
+class Progress:
+    """Progress bar on one console line ("\r"), or one line per step with verbose.
+
+    Other output during the bar must go through message(), so it starts on a new line."""
+
+    WIDTH = 40
+
+    def __init__(self, label: str, total: int, verbose: bool = False) -> None:
+        self.label = label
+        self.total = total
+        self.verbose = verbose
+        self.start = time.monotonic()
+        self.active = False  # bar line is open (no newline yet)
+
+    def update(self, done: int, step_text: str = "") -> None:
+        if self.verbose:
+            if step_text:
+                print(step_text)
+            return
+        pct = 100 * done // self.total if self.total else 100
+        filled = self.WIDTH * done // self.total if self.total else self.WIDTH
+        secs = time.monotonic() - self.start
+        rate = f"{done / secs / 1024:.1f} KiB/s" if secs > 0 and done else ""
+        print(f"\r{self.label} [{'#' * filled}{'.' * (self.WIDTH - filled)}] {pct:3d}% "
+              f"{done}/{self.total} bytes {rate}  ", end="", flush=True)
+        self.active = True
+
+    def message(self, text: str) -> None:
+        if self.active:
+            print()
+            self.active = False
+        print(text)
+
+    def finish(self) -> None:
+        if not self.verbose:
+            self.update(self.total)
+            print()
+            self.active = False
+
+
+def _message(progress: "Progress | None", text: str) -> None:
+    if progress is not None:
+        progress.message(text)
+    else:
+        print(text)
 
 
 @dataclass(frozen=True)
@@ -241,7 +291,9 @@ def connect_device(
         print(f"Reconnected at {init_baud_rate} bps")
 
 
-def add_chunk_with_retry(device: BootloaderSerialDevice, offset: int, chunk: bytes, retries: int) -> None:
+def add_chunk_with_retry(
+    device: BootloaderSerialDevice, offset: int, chunk: bytes, retries: int, progress: Progress | None = None
+) -> None:
     """Send one chunk; on an error re-sync with GetBootImageSourceSize and send it again.
 
     The bootloader only appends when offset == current source size, so the size tells whether
@@ -254,16 +306,18 @@ def add_chunk_with_retry(device: BootloaderSerialDevice, offset: int, chunk: byt
         except (BootloaderError, TimeoutError, ValueError) as error:
             if attempt == retries:
                 raise
-            print(f"  chunk at offset {offset} failed ({error}), retry {attempt + 1}/{retries}")
+            _message(progress, f"  chunk at offset {offset} failed ({error}), retry {attempt + 1}/{retries}")
         size = device.get_boot_image_source_size()
         if size == offset + len(chunk):
-            print("  target has the chunk already (response was lost)")
+            _message(progress, "  target has the chunk already (response was lost)")
             return
         if size != offset:
             raise ValueError(f"target boot-image source size is {size}, expected {offset} or {offset + len(chunk)}")
 
 
-def verify_boot_image_source(device: BootloaderSerialDevice, image: bytes, block_size: int = VERIFY_BLOCK_SIZE) -> None:
+def verify_boot_image_source(
+    device: BootloaderSerialDevice, image: bytes, block_size: int = VERIFY_BLOCK_SIZE, verbose: bool = False
+) -> None:
     """Read the staged image back and compare it with the sent one.
 
     AddToBootImageSource has no checksum: a corrupted (not dropped) character can still be valid
@@ -274,15 +328,18 @@ def verify_boot_image_source(device: BootloaderSerialDevice, image: bytes, block
     if size != len(image):
         raise ValueError(f"target boot-image source size is {size}, expected {len(image)}")
     bad = []
+    if not verbose:
+        print("Verifying staged boot image...")
+    progress = Progress("Verifying", len(image), verbose)
     for offset in range(0, len(image), block_size):
         expected = image[offset:offset + block_size]
-        print(f"Verifying offset {offset} ({100 * offset // len(image)}%)")
+        progress.update(offset, f"Verifying offset {offset} ({100 * offset // len(image)}%)")
         data = None
         for _ in range(2):
             try:
                 data = device.read_boot_image_source(offset, len(expected), timeout=VERIFY_TIMEOUT)
             except (BootloaderError, TimeoutError, ValueError) as error:
-                print(f"  read back at offset {offset} failed ({error})")
+                progress.message(f"  read back at offset {offset} failed ({error})")
                 data = None
                 continue
             if data == expected:
@@ -290,7 +347,8 @@ def verify_boot_image_source(device: BootloaderSerialDevice, image: bytes, block
         if data != expected:
             first = next((i for i, (a, b) in enumerate(zip(data or b"", expected, strict=False)) if a != b), 0)
             bad.append(offset + first)
-            print(f"  MISMATCH in block at offset {offset}, first different byte at {offset + first}")
+            progress.message(f"  MISMATCH in block at offset {offset}, first different byte at {offset + first}")
+    progress.finish()
     if bad:
         raise ValueError(
             f"staged boot image differs from the sent image in {len(bad)} block(s), first at offset {bad[0]}; "
@@ -311,10 +369,11 @@ def program_image(
     max_chunk_size: int | None = DEFAULT_MAX_CHUNK_SIZE,
     retries: int = DEFAULT_RETRIES,
     verify: bool = True,
+    verbose: bool = False,
 ) -> bytes | None:
     target = SimulatedTarget(target_baud_rate) if port_name.upper() == "SIM" else None
     serial: SerialDevice = SimulatedSerialDevice(target) if target is not None else PySerialDevice()
-    device = BootloaderSerialDevice(ProtocolSerialDevice(serial))
+    device = BootloaderSerialDevice(ProtocolSerialDevice(serial, verbose))
 
     print(f"Connecting to {'simulated target' if target is not None else port_name}...")
     try:
@@ -334,13 +393,18 @@ def program_image(
         print("Resetting target boot-image source...")
         device.reset_boot_image_source()
 
+        if not verbose:
+            print("Sending boot image...")
+        progress = Progress("Sending  ", len(image), verbose)
         for offset in range(0, len(image), chunk_size):
             chunk = image[offset:offset + chunk_size]
-            print(f"Sending chunk at offset {offset} ({len(chunk)} bytes, {100 * offset // len(image)}%)")
-            add_chunk_with_retry(device, offset, chunk, retries)
+            progress.update(offset, f"Sending chunk at offset {offset} ({len(chunk)} bytes, "
+                                    f"{100 * offset // len(image)}%)")
+            add_chunk_with_retry(device, offset, chunk, retries, progress)
+        progress.finish()
 
         if verify:
-            verify_boot_image_source(device, image)
+            verify_boot_image_source(device, image, verbose=verbose)
 
         print("Writing staged boot image to target flash...")
         device.write_boot_image_to_flash()
@@ -415,6 +479,12 @@ def main() -> int:
         action="store_true",
         help=f"do not check that the target id is '{BOOTLOADER_ID}'",
     )
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="dump every frame (TX / RX), target text / log output and each chunk; "
+        "without -v a progress bar is shown",
+    )
     args = parser.parse_args()
 
     try:
@@ -433,6 +503,7 @@ def main() -> int:
             args.max_chunk_size or None,
             args.retries,
             not args.no_verify,
+            args.verbose,
         )
         if flashed_image is not None and flashed_image != image:
             raise ValueError("simulated target flash contents do not match the source image")
