@@ -101,6 +101,14 @@ the flash, like the BootImagerGen2. Without `--port` it runs against a simulated
 
 [... read more ...](docs/boot_programmer.md)
 
+### `generate_trigger_trc`
+
+Creates a PCAN trace (`.trc`, multi bus) with CAN frames that fire the triggers of a
+`TriggerSpecification*.json`; the busses are taken from the system config. With `--negative` it
+also writes frames that must not fire a trigger. Writes to stdout by default.
+
+[... read more ...](docs/generate_trigger_trc.md)
+
 
 ### `lin_send_ldf`
 
