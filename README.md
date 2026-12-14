@@ -88,6 +88,13 @@ prints message and match rates per second for every CAN / LIN counter, plus CAN 
 
 [... read more ...](docs/analyze_serial_log.md)
 
+### `analyze_core0_load`
+
+Runs `analyze_serial_log` on all box serial logs found (`serial-*.log`) and prints one line per
+log: box, id, version, log duration and min / mean / max of the `Core0DebugCount` rate.
+
+[... read more ...](docs/analyze_core0_load.md)
+
 ### `serial_log_with_ts`
 
 Logs a serial port (box debug output) to a file and to stdout with a PC time stamp on every line.
@@ -108,6 +115,13 @@ Creates a PCAN trace (`.trc`, multi bus) with CAN frames that fire the triggers 
 also writes frames that must not fire a trigger. Writes to stdout by default.
 
 [... read more ...](docs/generate_trigger_trc.md)
+
+### `evaluate_signal_results`
+
+Summarizes a signal test result CSV per channel and frequency and over all channels: TXRX and
+MATCHING pass rates, min / max / mean / median of `JITTER_jitter_max_abs`, sum of missing matches.
+
+[... read more ...](docs/evaluate_signal_results.md)
 
 
 ### `lin_send_ldf`

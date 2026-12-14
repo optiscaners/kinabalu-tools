@@ -19,11 +19,17 @@ und Box-Id (IdGet) abgefragt und als erste Zeile in das Log geschrieben. Antwort
 import argparse
 import re
 import sys
+import os
 import time
 from datetime import datetime
 
-from k6u.tools.analyze_emmc import DeviceError, Edge2Device
-
+try:
+    from k6u.tools.analyze_emmc import DeviceError, Edge2Device
+except ImportError:
+    thislocation = os.path.dirname(os.path.abspath(__file__))
+    sys.path.append(thislocation)
+    from analyze_emmc import DeviceError, Edge2Device
+    
 NONE = "none"
 
 
