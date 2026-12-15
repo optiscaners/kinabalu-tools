@@ -2,7 +2,7 @@
 Replay CAN trace files from a JSON configuration.
 
 Usage:
-    can_send_trc -c <config_file.json> [-i|--interactive] [-r|--rpt <n>] <profile1> [profile2 ...]
+    can_send_trc -c <config_file.json> [-i|--interactive] [-r|--rpt <n>] <profile1|file.trc> [profile2|file.trc ...]
 
 Options:
     -h, --help          Show this help text.
@@ -13,7 +13,12 @@ Options:
 
 Profiles are defined in the config file. A profile maps to a list of
 hardware names (or the string "all"). The built-in profile "all" selects
-every bus in the config file.
+every bus in the config file. Each bus in "CanBusses" can also be selected
+by its "Hardware" name or its "Id" (a profile of the same name takes priority).
+
+If an argument is an existing .trc file, it is not a profile: that trace is
+replayed instead of the trace configured in the config file. If only .trc
+files are given, all busses are selected.
 
 The script loads a trace file, configures the selected CAN busses, and sends
 messages with the timing recorded in the trace.
@@ -28,6 +33,7 @@ import random
 import sys
 import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 from k6u.can import can_bus_setup
@@ -53,7 +59,11 @@ class CanTrcTx:
         tx_self_ack=False
         self.bus1 = can_bus_setup.start_bus(self.pcan_channels[0], nominalBitrate, dataBitrate, tx_self_ack)
         if sys.platform == "win32" or len(self.pcan_channels) > 1:
-            self.bus2 = can_bus_setup.start_bus(self.pcan_channels[1], nominalBitrate, dataBitrate, tx_self_ack)
+            try:
+                self.bus2 = can_bus_setup.start_bus(self.pcan_channels[1], nominalBitrate, dataBitrate, tx_self_ack)
+            except can.CanError as e:
+                self.bus2 = None
+                print(f"WARNING: cannot open second channel {self.pcan_channels[1]}, sending on {self.pcan_channels[0]} only ({e})")
 
     def stop_busses(self):
         can_bus_setup.stop_bus(self.bus1)
@@ -62,7 +72,16 @@ class CanTrcTx:
         self.bus2 = None
 
     def read_trc_file(self, fn):
-        mlist  = list(can.TRCReader(fn))    
+        mlist = list(can.TRCReader(fn))
+        for msg in mlist:
+            # python-can's TRCReader (v2.x) stores the DLC code (0..15) in msg.dlc, but
+            # can.Message.dlc and the bus send() expect the length in bytes. Without this a
+            # 64 byte FD frame (DLC 15) is sent with length 15 -> 16 bytes on the bus.
+            if msg.is_fd:
+                msg.dlc = can.util.dlc2len(msg.dlc)
+            if len(msg.data) != msg.dlc and not msg.is_remote_frame:
+                raise ValueError(f"{fn}: frame id 0x{msg.arbitration_id:X}: "
+                                 f"{len(msg.data)} data bytes, length {msg.dlc}")
         return mlist
 
     def replay_messages(self, messages, interactive = False):
@@ -106,7 +125,9 @@ class CanTrcTx:
                 print(f"Sendefehler: frame:{i} error: {e}")
                 traceback.print_exc()
         t1 = time.time()            
-        print(f"real duration: {t1 - t0}s")
+        utc0 = datetime.fromtimestamp(t0, timezone.utc).isoformat(timespec="milliseconds")
+        utc1 = datetime.fromtimestamp(t1, timezone.utc).isoformat(timespec="milliseconds")
+        print(f"real duration: {t1 - t0}s t0: {utc0} t1: {utc1}")
         print(f"first: {m_first}")
         print(f"last: {m_last}")
 
@@ -173,6 +194,7 @@ def parse_args():
         "selected_busses": "all",
         "trc_file_path": DEFAULT_TRC_FILE_PATH,
         "trc_file": None,
+        "trc_override": [],
         "rpt_cnt" : 1,
         "replay_randmsg": 0
     }
@@ -205,6 +227,11 @@ def parse_args():
     cfg["profiles"] = config_data.get("Profiles", {})
     cfg["busses"] = config_data.get("CanBusses", [])
     cfg["trc_file"] = config_data.get("TrcFile", None)
+    # each bus is also a profile by its "Hardware" name and its "Id"; explicit profiles win
+    for bus in cfg["busses"]:
+        for name in (bus.get("Hardware"), bus.get("Id")):
+            if name is not None:
+                cfg["profiles"].setdefault(str(name), [bus["Hardware"]])
 
     if cfg["list_profiles_and_exit"]:
         cnt = 0
@@ -218,13 +245,22 @@ def parse_args():
         print("Error: No profile given\n")
         print(__doc__)
         sys.exit(1)
-    cfg["selected_busses"] = select_busses(cfg["profiles"], args)
+    profile_names = []
+    for a in args:
+        if Path(a).is_file() and Path(a).suffix.lower() == ".trc":
+            cfg["trc_override"].append(Path(a))
+        else:
+            profile_names.append(a)
+    cfg["selected_busses"] = select_busses(cfg["profiles"], profile_names or ["all"])
     print(cfg)
     return cfg
 
 def main():
     try:        
-        cantrx = CanTrcTx(("can0", "can1"))
+        if can_bus_setup._is_linux():
+            cantrx = CanTrcTx(("can0", "can1"))
+        else:
+            cantrx = CanTrcTx(("PCAN_USBBUS1", "PCAN_USBBUS2"))
         cfg = parse_args()
         for rpt in range(cfg["rpt_cnt"]):
             for bus in cfg["busses"]:
@@ -234,17 +270,21 @@ def main():
                 dataBitrate = bus.get("DataBaudRate", None)
                 trcfile = cfg.get("trc_file") or bus.get("TrcFile")
                 if hw in cfg["selected_busses"] or cfg["selected_busses"] == "all":
-                    trcfn = Path(cfg["trc_file_path"]) / trcfile
+                    trcfns = cfg["trc_override"] or [Path(cfg["trc_file_path"]) / trcfile]
+                    trcfn = trcfns[0]
                     try:
                         print(f"\nTesting[{rpt}]: {hw} {bus_id} {nominalBitrate} {dataBitrate}")
                         cantrx.start_busses(nominalBitrate=nominalBitrate, dataBitrate=dataBitrate)
-                        print(f"Load {trcfn}")
-                        messages = cantrx.read_trc_file(trcfn)
-                        print(f"==>: {hw} {bus_id} {os.path.basename(trcfn)}: {len(messages)}")
-                        if cfg["replay_randmsg"]:
-                            cantrx.replay_random_messages(iterations = 10000, len = 64, interactive=cfg["interactive"])
-                        else:
-                            cantrx.replay_messages(messages=messages, interactive=cfg["interactive"])
+                        for trcfn in trcfns:
+                            print(f"Load {trcfn}")
+                            messages = cantrx.read_trc_file(trcfn)
+                            print(f"==>: {hw} {bus_id} {os.path.basename(trcfn)}: {len(messages)}")
+                            if cfg["replay_randmsg"]:
+                                cantrx.replay_random_messages(iterations = 10000, len = 64, interactive=cfg["interactive"])
+                            else:
+                                cantrx.replay_messages(messages=messages, interactive=cfg["interactive"])
+                    except can.CanInitializationError as e:
+                        print(f"ERROR: {hw}: {e}")
                     except Exception as e:
                         print(f"ERROR: {e} rpt: {rpt} {bus} trc: {trcfn} frm_idx: {cantrx.current_frame_count} total:{cantrx.total_send_count}")
                         traceback.print_exc()

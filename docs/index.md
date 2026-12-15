@@ -14,7 +14,10 @@
 | [serial_log_with_ts](serial_log_with_ts.md) | Log a serial port to a file with a PC time stamp on every line |
 | [boot_programmer](boot_programmer.md) | Load a firmware image (Intel HEX) into the Gen2 bootloader via serial port |
 | [generate_trigger_trc](generate_trigger_trc.md) | Create a `.trc` trace with CAN frames that fire the triggers of a trigger specification |
+| [convert_blf_to_trc](convert_blf_to_trc.md) | Convert a Vector BLF log (`.blf`) into a `.trc` trace for replay with can_send_trc |
 | [evaluate_signal_results](evaluate_signal_results.md) | Summarize a signal test result CSV per channel / frequency and over all channels |
-| [analyze_core0_load](analyze_core0_load.md) | Core0 load (min / mean / max of `Core0DebugCount`) per box serial log |
+| [analyze_core0_load](analyze_core0_load.md) | Core0 load (min / mean / max of `Core0DebugCount`) per box serial log, CAN idle and active |
+| [mongo_signals](mongo_signals.md) | Retrieve box signal data from MongoDB as CSV (credentials from VS Code) |
+| [run_perf_test](run_perf_test.md) | Run one test session: serial log, TRC replay, Core0 load and MongoDB signal export into a result folder |
 
 See also [development.md](development.md) for setup, linting and project layout.

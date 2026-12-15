@@ -16,6 +16,8 @@ dependencies = [
     "python-can>=4.0",
     "PyYAML>=6.0",
     "pyserial>=3.5",
+    "pymongo>=4.0",
+    "cryptography>=42.0",
     "windows-curses>=2.3; sys_platform == 'win32'",
     "gpiozero>=2.0; sys_platform == 'linux'"
 ]
@@ -34,8 +36,11 @@ serial_log_with_ts = "k6u.tools.serial_log_with_ts:main"
 analyze_serial_log = "k6u.tools.analyze_serial_log:main"
 boot_programmer = "k6u.tools.boot_programmer:main"
 generate_trigger_trc = "k6u.tools.generate_trigger_trc:main"
-evaluate_signal_results = "k6u.tools.evaluate_signal_results:main"
+convert_blf_to_trc = "k6u.tools.convert_blf_to_trc:main"
+evaluate_signal_results = "k6u.perfanalysis.evaluate_signal_results:main"
 analyze_core0_load = "k6u.perfanalysis.analyze_core0_load:main"
+mongo_signals = "k6u.perfanalysis.mongo_signals:main"
+run_perf_test = "k6u.perfanalysis.run_perf_test:main"
 
 [dependency-groups]
 dev = [

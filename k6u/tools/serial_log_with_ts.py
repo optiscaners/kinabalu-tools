@@ -59,7 +59,13 @@ def default_log_path(serial_no, version, start):
     return f"serial-{clean(serial_no)}-{clean(version)}-{start:%Y%m%d-%H%M%S}.log"
 
 
-def log_serial(port, baudrate=115200, log_path=None, duration=-1, timeout=2.0, query=True):
+def log_serial(port, baudrate=115200, log_path=None, duration=-1, timeout=2.0, query=True,
+               log_dir=None, stop=None, echo=True):
+    """Log the serial port until duration is over, Ctrl-C, or the threading.Event stop is set.
+
+    log_dir: directory of the default log file name; echo: print every line to stdout.
+    Returns the path of the log file.
+    """
     line_count = 0
     start_time = datetime.now()
     dev = Edge2Device(port, baudrate, timeout)
@@ -71,6 +77,8 @@ def log_serial(port, baudrate=115200, log_path=None, duration=-1, timeout=2.0, q
             serial_no = version = box_id = NONE
         if log_path is None:
             log_path = default_log_path(serial_no, version, start_time)
+            if log_dir:
+                log_path = os.path.join(log_dir, log_path)
         ser.timeout = 1  # readline timeout, so -d and Ctrl-C are checked
         with open(log_path, "w", newline="") as f:
             header = (f"{datetime.now().isoformat()} : # serial_log_with_ts: box={serial_no} "
@@ -78,13 +86,14 @@ def log_serial(port, baudrate=115200, log_path=None, duration=-1, timeout=2.0, q
             f.write(header + "\n")
             print(header)
             start = time.time()
-            while duration < 0 or time.time() - start < duration:
+            while (duration < 0 or time.time() - start < duration) and not (stop and stop.is_set()):
                 line = ser.readline().decode("utf-8", errors="ignore").strip()
                 if not line:
                     continue
                 oline = f"{datetime.now().isoformat()} : {line}"
                 f.write(oline + "\n")
-                print(oline)
+                if echo:
+                    print(oline)
                 line_count += 1
                 if line_count % 100 == 0:
                     f.flush()
@@ -95,6 +104,7 @@ def log_serial(port, baudrate=115200, log_path=None, duration=-1, timeout=2.0, q
         dev.close()
     if log_path:
         safe_print(f"Logged {line_count} lines to {log_path}")
+    return log_path
 
 
 def safe_print(msg, file=None):

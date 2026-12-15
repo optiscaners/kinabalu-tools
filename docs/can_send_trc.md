@@ -5,7 +5,7 @@ Replays CAN trace files (PCAN `.trc` format) with the timing recorded in the tra
 ## Usage
 
 ```sh
-can_send_trc -c <config.json> [-i] [-r <n>] <profile> [profile ...]
+can_send_trc -c <config.json> [-i] [-r <n>] <profile|file.trc> [profile|file.trc ...]
 can_send_trc -c <config.json> -P
 ```
 
@@ -27,6 +27,8 @@ can_send_trc -c examples/cansendtrc_config.json <profile> [profile ...]
 can_send_trc -c examples/cansendtrc_config.json -P        # list profiles
 can_send_trc -c examples/cansendtrc_config.json -i a      # interactive, frame by frame
 can_send_trc -c examples/cansendtrc_config.json -r 10 all # repeat 10 times
+can_send_trc -c examples/cansendtrc_config.json a my.trc  # replay my.trc on the busses of profile a
+can_send_trc -c examples/cansendtrc_config.json my.trc    # replay my.trc on all busses
 ```
 
 Config file (see [examples/cansendtrc_config.json](examples/cansendtrc_config.json)):
@@ -67,7 +69,13 @@ Profile selection:
 
 - Several profiles can be given; their busses are combined.
 - `all` always selects every bus, even if it is not defined in `Profiles`.
+- Each bus can also be selected by its `Hardware` name or its `Id` (e.g. `HW_B` or `2`),
+  without defining a profile. A profile in `Profiles` with the same name takes priority.
 - An unknown profile name aborts with an error listing the available profiles.
+- An argument that is an existing `.trc` file is not a profile: that trace is replayed
+  instead of `TrcFile` from the config. The path is relative to the current directory, not `TrcDir`.
+  Several trace files are replayed one after another on each selected bus.
+  If only trace files are given, all busses are selected.
 
 ## Supported bitrates
 

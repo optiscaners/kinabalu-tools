@@ -90,10 +90,25 @@ prints message and match rates per second for every CAN / LIN counter, plus CAN 
 
 ### `analyze_core0_load`
 
-Runs `analyze_serial_log` on all box serial logs found (`serial-*.log`) and prints one line per
-log: box, id, version, log duration and min / mean / max of the `Core0DebugCount` rate.
+Runs `analyze_serial_log` on all box serial logs found (`serial-*.log`) and prints two lines per
+log (CAN idle / active): box, id, version, log duration and min / mean / max of the `Core0DebugCount` rate.
 
 [... read more ...](docs/analyze_core0_load.md)
+
+### `mongo_signals`
+
+Retrieves box signal data (`etruck_data.<box>_data`) from MongoDB as CSV, filtered by signal
+name regex and time range. Uses the MongoDB connection saved in VS Code (`estino4`) by default.
+
+[... read more ...](docs/mongo_signals.md)
+
+### `run_perf_test`
+
+Runs one test session: serial log of the box in the background, TRC replay with `can_send_trc`,
+then Core0 load (`analyze_core0_load`) and the sequence counter signals between send start and stop
+(`mongo_signals`), all in one result folder.
+
+[... read more ...](docs/run_perf_test.md)
 
 ### `serial_log_with_ts`
 
@@ -115,6 +130,14 @@ Creates a PCAN trace (`.trc`, multi bus) with CAN frames that fire the triggers 
 also writes frames that must not fire a trigger. Writes to stdout by default.
 
 [... read more ...](docs/generate_trigger_trc.md)
+
+### `convert_blf_to_trc`
+
+Converts a Vector BLF log (`.blf`) into a PCAN trace (`.trc`, version 2.1, multi bus) that can be
+replayed with `can_send_trc`. Supports classic, remote and CAN FD frames; error frames are skipped.
+With `-c` only selected channels are converted.
+
+[... read more ...](docs/convert_blf_to_trc.md)
 
 ### `evaluate_signal_results`
 

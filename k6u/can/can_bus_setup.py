@@ -89,8 +89,23 @@ def _start_on_windows(channel, nominal_bitrate, data_bitrate=None, tx_self_ack=F
     if not timing_param:
         print(f"WARNING: no PCAN timing for {key}, using driver defaults")
     print(f"{key} - {timing_param}")
-    return can.interface.Bus(interface="pcan", channel=channel,
-                             receive_own_messages=tx_self_ack, **timing_param)
+    try:
+        return can.interface.Bus(interface="pcan", channel=channel,
+                                 receive_own_messages=tx_self_ack, **timing_param)
+    except can.CanInitializationError as e:
+        if "handle" in str(e).lower():
+            raise can.CanInitializationError(
+                f"PCAN channel {channel} not found - is the adapter connected? "
+                f"Connected PCAN channels: {_pcan_channels() or 'none'}") from e
+        raise
+
+
+def _pcan_channels():
+    """Return a comma-separated list of the connected PCAN channels ('' if none or unknown)."""
+    try:
+        return ", ".join(str(c["channel"]) for c in can.detect_available_configs(interfaces=["pcan"]))
+    except Exception:
+        return ""
 
 
 def start_bus(channel, nominal_bitrate, data_bitrate=None, tx_self_ack=False,
@@ -98,7 +113,7 @@ def start_bus(channel, nominal_bitrate, data_bitrate=None, tx_self_ack=False,
     """Configure and open one CAN bus; CAN FD if data_bitrate is given.
 
     channel is used on Windows and Linux, use "CAN<x>" for socket can on linux or PCAN_USBBUS<x> on windows.
-    receive_own_messages (Linux only) True if Tx-Self-Ack enabled
+    tx_self_ack True if Tx-Self-Ack enabled (Linux: presume-ack, Windows: receive_own_messages), default False
     txqueuelen (Linux only) sets the interface transmit queue length (kernel default: 10).
     Returns the can.BusABC instance.
     """
@@ -106,7 +121,7 @@ def start_bus(channel, nominal_bitrate, data_bitrate=None, tx_self_ack=False,
     if _is_linux():
         result = _start_on_linux(channel, nominal_bitrate, data_bitrate, tx_self_ack, txqueuelen)
     elif sys.platform == "win32":
-        result =  _start_on_windows(channel, nominal_bitrate, data_bitrate, receive_own_messages)
+        result =  _start_on_windows(channel, nominal_bitrate, data_bitrate, tx_self_ack)
     else: 
         raise RuntimeError(f"unsupported platform: {sys.platform}")
     return result
