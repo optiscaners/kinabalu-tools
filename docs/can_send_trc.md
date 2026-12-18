@@ -5,7 +5,7 @@ Replays CAN trace files (PCAN `.trc` format) with the timing recorded in the tra
 ## Usage
 
 ```sh
-can_send_trc -c <config.json> [-i] [-r <n>] <profile|file.trc> [profile|file.trc ...]
+can_send_trc -c <config.json> [-i] [-r <n>] [--tx-log <file.csv>] <profile|file.trc> [profile|file.trc ...]
 can_send_trc -c <config.json> -P
 ```
 
@@ -14,6 +14,7 @@ can_send_trc -c <config.json> -P
 | `-c`, `--config` | JSON config file (default: `examples/cansendtrc_config.json`) |
 | `-i`, `--interactive` | Wait for Enter before each frame |
 | `-r`, `--rpt <n>` | Repeat the whole replay `n` times (default: 1) |
+| `--tx-log <file.csv>` | Write the transmit time of every frame to a CSV file (see below) |
 | `-P`, `--list-profiles` | List the profiles from the config file and exit |
 | `-h`, `--help` | Show help |
 
@@ -105,3 +106,20 @@ to `timing_table` (e.g. derived with `can.BitTiming.from_sample_point(...)`) if 
   or enter a number `n` to send the next `n` frames without asking.
 - Send errors are reported with the frame index and the replay continues.
 - Ctrl-C aborts and prints the total number of frames sent.
+
+## Transmit time log
+
+`--tx-log <file.csv>` writes one row per sent frame after each replay:
+
+| Column | Content |
+|---|---|
+| `replay` | Number of the replay (0, 1, … with `-r` or several busses) |
+| `index` | Frame index in the TRC |
+| `bus` | Hardware name of the bus |
+| `id` | CAN ID, hex |
+| `seq` | Bytes 0–3 little endian (the sequence counter of the `tstrc.py` test frames), empty for shorter frames |
+| `trc_ms` | Time of the frame in the TRC, relative to its first frame |
+| `tx_unix`, `tx_time` | PC time (UTC) right after `send()` returned |
+
+The PC time is when the frame was handed to the driver, not when it was on the bus. On Windows
+`time.time()` has 0.1 µs resolution (Python ≥ 3.13). [ts_timing](ts_timing.md) uses the log.

@@ -2,7 +2,7 @@
 Replay CAN trace files from a JSON configuration.
 
 Usage:
-    can_send_trc -c <config_file.json> [-i|--interactive] [-r|--rpt <n>] <profile1|file.trc> [profile2|file.trc ...]
+    can_send_trc -c <config_file.json> [-i|--interactive] [-r|--rpt <n>] [--tx-log <file.csv>] <profile1|file.trc> [profile2|file.trc ...]
 
 Options:
     -h, --help          Show this help text.
@@ -10,6 +10,8 @@ Options:
     -i, --interactive   Pause after each frame and wait for Enter.    
     -P, --list-profiles Show profiles defined in config file and exit
     -r, --rpt           Repeat the replay <n> times (default: 1)
+    --tx-log <file.csv> Write the transmit time of every frame (PC time after send()) to a CSV file:
+                        replay, index, bus, id, seq (bytes 0..3 little endian), trc_ms, tx_unix, tx_time
 
 Profiles are defined in the config file. A profile maps to a list of
 hardware names (or the string "all"). The built-in profile "all" selects
@@ -25,6 +27,7 @@ messages with the timing recorded in the trace.
 """
 
 import can
+import csv
 import getopt
 import json
 import logging
@@ -52,6 +55,8 @@ class CanTrcTx:
         self.is_remote_frame = False
         self.total_send_count = 1
         self.current_frame_count = 0
+        # (index, message, PC time after send) of the last replay, see --tx-log
+        self.tx_times = []
 
     def start_busses(self, nominalBitrate, dataBitrate=None, tx_self_ack=True):
         """bus1 sends; on Windows bus2 is opened on the second PCAN channel (e.g. to ACK frames).
@@ -91,6 +96,7 @@ class CanTrcTx:
         m_first = messages[0]
         m_last = messages[-1]
         interactive_count = 0
+        self.tx_times = []
         print(f"is_remote_frame: {self.is_remote_frame} {self.bus1.protocol}")
         for i, msg in enumerate(messages):
             try:
@@ -119,6 +125,7 @@ class CanTrcTx:
                 else:
                     print(f"Total {self.total_send_count: 8d} Frame[{i}] len={len(msg.data)}\r", end="")
                 self.bus1.send(msg, timeout=delay)
+                self.tx_times.append((i, msg, time.time()))
                 self.total_send_count += 1
                 self.current_frame_count = i
             except can.CanError as e:
@@ -160,6 +167,22 @@ class CanTrcTx:
         t1 = time.time()            
         print(f"real duration: {t1 - t0}s")
 
+TX_LOG_HEADER = ["replay", "index", "bus", "id", "seq", "trc_ms", "tx_unix", "tx_time"]
+
+
+def write_tx_log(path, tx_times, replay, bus_name, first_trc_ts, append):
+    """Append the transmit times of one replay to the --tx-log CSV file."""
+    with open(path, "a" if append else "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        if not append:
+            w.writerow(TX_LOG_HEADER)
+        for i, msg, t in tx_times:
+            seq = int.from_bytes(bytes(msg.data[0:4]), "little") if len(msg.data) >= 4 else ""
+            trc_ms = (msg.timestamp - first_trc_ts) * 1000.0
+            utc = datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="microseconds")
+            w.writerow([replay, i, bus_name, f"0x{msg.arbitration_id:X}", seq, f"{trc_ms:.3f}", f"{t:.6f}", utc])
+
+
 def load_config_json(fn):
     rv = {}
     with open(fn) as f:
@@ -196,10 +219,11 @@ def parse_args():
         "trc_file": None,
         "trc_override": [],
         "rpt_cnt" : 1,
-        "replay_randmsg": 0
+        "replay_randmsg": 0,
+        "tx_log": None
     }
     print(f"sys.argv: {sys.argv}")
-    opts, args = getopt.getopt(sys.argv[1:], "hc:iPr:", ["help", "config=", "interactive", "list-profiles", "rpt=", "replay_randmsg="])
+    opts, args = getopt.getopt(sys.argv[1:], "hc:iPr:", ["help", "config=", "interactive", "list-profiles", "rpt=", "replay_randmsg=", "tx-log="])
     
     for o, v in opts:
         if o in ("-h", "--help"):
@@ -218,6 +242,8 @@ def parse_args():
                 cfg["rpt_cnt"] = int(v)
         elif o in ("--replay_randmsg"):
             cfg["replay_randmsg"] = True
+        elif o == "--tx-log":
+            cfg["tx_log"] = v
             
     
     cfg["arguments"] = args
@@ -262,6 +288,7 @@ def main():
         else:
             cantrx = CanTrcTx(("PCAN_USBBUS1", "PCAN_USBBUS2"))
         cfg = parse_args()
+        tx_replay = 0
         for rpt in range(cfg["rpt_cnt"]):
             for bus in cfg["busses"]:
                 hw = bus["Hardware"]
@@ -283,6 +310,11 @@ def main():
                                 cantrx.replay_random_messages(iterations = 10000, len = 64, interactive=cfg["interactive"])
                             else:
                                 cantrx.replay_messages(messages=messages, interactive=cfg["interactive"])
+                                if cfg["tx_log"] and cantrx.tx_times:
+                                    write_tx_log(cfg["tx_log"], cantrx.tx_times, tx_replay, hw,
+                                                 messages[0].timestamp, tx_replay > 0)
+                                    print(f"tx log: {len(cantrx.tx_times)} frames -> {cfg['tx_log']}")
+                                    tx_replay += 1
                     except can.CanInitializationError as e:
                         print(f"ERROR: {hw}: {e}")
                     except Exception as e:

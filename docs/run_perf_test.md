@@ -13,8 +13,9 @@ run_perf_test <port> <box> <config.json> <profile> <file.trc> <result_dir> <seq_
 run_perf_test --protocol <result_dir>
 ```
 
-`--protocol <result_dir>` only writes the test protocol `run_perf_test.md` again from the files of
-an earlier run (see below). Run it from the folder the test was started in, so the relative TRC
+`--protocol <result_dir>` runs [ts_timing](ts_timing.md) again (if the signal CSV is there) and
+writes the test protocol `run_perf_test.md` again from the files of an earlier run (see below).
+Use it to add the time series timing to results of older versions. Run it from the folder the test was started in, so the relative TRC
 path in `run_perf_test.json` is found.
 
 | Argument | Meaning |
@@ -49,8 +50,9 @@ path in `run_perf_test.json` is found.
 1. Create `<result_dir>` (or clear the output files of an earlier run, after asking).
 2. Start [serial_log_with_ts](serial_log_with_ts.md) on `<port>` in the background. The log file
    (`serial-<box>-<version>-<time>.log`) is written to `<result_dir>`.
-3. Wait `--pre` seconds, then run `can_send_trc -c <config.json> <profile> <file.trc>`. Its output
-   goes to `can_send_trc.log`. The send start and stop time (t0 / t1, UTC) are taken from its line
+3. Wait `--pre` seconds, then run `can_send_trc -c <config.json> --tx-log can_send_trc_tx.csv
+   <profile> <file.trc>`. Its output goes to `can_send_trc.log`, the PC transmit time of every frame
+   to `can_send_trc_tx.csv`. The send start and stop time (t0 / t1, UTC) are taken from its line
    `real duration: … t0: … t1: …` (first start, last stop if several replays).
 4. Wait `--post` seconds and stop the serial log.
 5. Run [analyze_core0_load](analyze_core0_load.md) on the serial log → `core0_load.csv`.
@@ -61,7 +63,10 @@ path in `run_perf_test.json` is found.
    `blf_timing.json` (metrics).
 9. Write `run_perf_test.json`: arguments, sub command lines, t0 / t1, result files, errors and the
    `blf_timing` summary (headline, spread, |d| p99 per group, interval error, lost frames).
-10. Write the test protocol `run_perf_test.md` (see below). It is written again every time
+10. Run [ts_timing](ts_timing.md) on `<seq_signal>.csv`, `can_send_trc_tx.csv` and the BLF →
+    `ts_timing.txt` (report), `ts_timing.json` (metrics), `ts_timing.svg` (drawing of the TX / RX
+    time differences); the summary goes to `run_perf_test.json`.
+11. Write the test protocol `run_perf_test.md` (see below). It is written again every time
     `run_perf_test.json` is updated, so an aborted run also has a protocol.
 
 Each sub command line is printed before it runs (`$ …`) and recorded under `commands` in
@@ -77,10 +82,12 @@ Ctrl-C stops the replay and the serial log; the results collected so far are kep
 |---|---|
 | `serial-<box>-<version>-<time>.log` | Box serial log with PC time stamps |
 | `can_send_trc.log` | Output of can_send_trc, including the progress lines |
+| `can_send_trc_tx.csv` | PC transmit time of every frame ([can_send_trc](can_send_trc.md) `--tx-log`) |
 | `core0_load.csv` | Core0 load, CAN idle and active (analyze_core0_load) |
 | `<seq_signal>.csv` | Sequence counter signals of all channels between t0 and t1 (mongo_signals) |
 | `<box>--…--standardcantrace.blf` | BLF file of the box with the trigger frame |
 | `blf_timing.txt`, `blf_timing.json` | Timestamp accuracy from the BLF ([blf_timing](blf_timing.md)) |
+| `ts_timing.txt`, `ts_timing.json`, `ts_timing.svg` | Time series timing and its drawing ([ts_timing](ts_timing.md)) |
 | `run_perf_test.json` | Arguments, sub command lines, send times, file list, errors |
 | `run_perf_test.md` | Test protocol (Markdown), see below |
 
@@ -95,6 +102,9 @@ Ctrl-C stops the replay and the serial log; the results collected so far are kep
 - Trigger and BLF: BLF file, time in its name, trigger time on the PC and in the BLF, box − PC offset.
 - Timestamp accuracy: the `blf_timing` headline, frames, covered time, lost frames, |d| p99 per
   group, spread S and interval error e, and the full `blf_timing.txt` report (collapsed).
+- Time series timing: the `ts_timing` headline, records, record interval, stale values, box − PC
+  offset, latency and jitter of L_rx and L_tx (also per channel group), the sender figure, the
+  drawing `ts_timing.svg` and the full `ts_timing.txt` report (collapsed).
 - Core0 load: idle and active rows from `core0_load.csv`.
 - Files: links to all result files.
 - Commands: all sub command lines and the options.

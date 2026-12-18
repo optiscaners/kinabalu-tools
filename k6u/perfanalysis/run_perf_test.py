@@ -9,8 +9,9 @@ Steps:
      run_perf_test.json) are deleted and written again (--force: do not ask);
   2. start serial_log_with_ts on <port> in the background, log file in <result_dir>;
   3. wait --pre seconds (Core0 idle reference), then replay <file.trc> with
-     can_send_trc -c <config.json> <profile> <file.trc>; its output goes to
-     can_send_trc.log, the send start / stop time (t0 / t1, UTC) is taken from it;
+     can_send_trc -c <config.json> --tx-log can_send_trc_tx.csv <profile> <file.trc>;
+     its output goes to can_send_trc.log, the send start / stop time (t0 / t1, UTC)
+     is taken from it, the PC transmit time of every frame goes to can_send_trc_tx.csv;
   4. wait --post seconds, stop the serial log;
   5. analyze_core0_load on the serial log -> core0_load.csv;
   6. wait until the box data up to t1 has arrived in MongoDB (--mongo-wait), then
@@ -23,13 +24,18 @@ Steps:
      closest file is tried; the server is polled until --blf-wait;
   8. blf_timing on the BLF (--trc <file.trc> for the back-to-back frames)
      -> blf_timing.txt (report), blf_timing.json (metrics);
-  9. run_perf_test.json: arguments, sub command lines, t0 / t1, the result files and
-     the blf_timing headline;
+  9. ts_timing on <seq_signal>.csv, can_send_trc_tx.csv and the BLF: time series record
+     time Tm against the receive time (BLF) and the transmit time (PC) of the frame the
+     value comes from -> ts_timing.txt (report), ts_timing.json (metrics),
+     ts_timing.svg (drawing of the TX / RX time differences);
+     run_perf_test.json: arguments, sub command lines, t0 / t1, the result files and
+     the blf_timing and ts_timing headlines;
  10. run_perf_test.md: test protocol (Markdown) from run_perf_test.json and the result
      files, written again with every update of run_perf_test.json.
 
   run_perf_test --protocol <result_dir>
-writes run_perf_test.md again from the files of an earlier run.
+runs ts_timing again (if <seq_signal>.csv is there) and writes run_perf_test.md again
+from the files of an earlier run.
 
 Every sub command line is printed before it runs (prefix "$").
 
@@ -58,6 +64,10 @@ PROGRESS_PREFIX = "Total "  # can_send_trc progress lines, only written to the l
 SUMMARY_NAME = "run_perf_test.json"
 PROTOCOL_NAME = "run_perf_test.md"
 CAN_LOG_NAME = "can_send_trc.log"
+TX_LOG_NAME = "can_send_trc_tx.csv"
+TS_TIMING_TXT = "ts_timing.txt"
+TS_TIMING_JSON = "ts_timing.json"
+TS_TIMING_SVG = "ts_timing.svg"
 CORE0_NAME = "core0_load.csv"
 BLF_TIMING_TXT = "blf_timing.txt"
 BLF_TIMING_JSON = "blf_timing.json"
@@ -97,7 +107,7 @@ def show_cmd(cmd, commands, note=""):
 
 def output_files(result_dir, seq_signal):
     """Files of an earlier run in result_dir that this run writes again."""
-    names = {SUMMARY_NAME, PROTOCOL_NAME, CAN_LOG_NAME, CORE0_NAME, BLF_TIMING_TXT, BLF_TIMING_JSON, f"{safe_name(seq_signal)}.csv"}
+    names = {SUMMARY_NAME, PROTOCOL_NAME, CAN_LOG_NAME, TX_LOG_NAME, TS_TIMING_TXT, TS_TIMING_JSON, TS_TIMING_SVG, CORE0_NAME, BLF_TIMING_TXT, BLF_TIMING_JSON, f"{safe_name(seq_signal)}.csv"}
     return sorted(p for p in result_dir.iterdir()
                   if p.is_file() and (p.name in names or re.fullmatch(r"serial[-_].*\.log", p.name)
                                       or p.suffix.lower() == ".blf"))
@@ -183,9 +193,11 @@ def wait(seconds, logger, what):
 # CAN replay
 # -----------------------------------------------------------------------------
 
-def send_trc(config, profile, trc, log_path, commands):
-    """Run can_send_trc, write its output to log_path. Returns (t0, t1) as ISO UTC or None."""
-    cmd = [sys.executable, "-u", "-m", "k6u.can.can_send_trc", "-c", str(config), profile, str(trc)]
+def send_trc(config, profile, trc, log_path, tx_log_path, commands):
+    """Run can_send_trc, write its output to log_path and the transmit times to tx_log_path.
+    Returns (t0, t1) as ISO UTC or None."""
+    cmd = [sys.executable, "-u", "-m", "k6u.can.can_send_trc", "-c", str(config), "--tx-log", str(tx_log_path),
+           profile, str(trc)]
     show_cmd(cmd, commands, f"output -> {log_path.name}")
     t0 = t1 = None
     with open(log_path, "w", encoding="utf-8") as f:
@@ -352,6 +364,36 @@ def run_blf_timing(blf, trc, result_dir, commands):
             "interval_error_us": iv.get("error_us"), "lost": sum(res["lost"].values())}
 
 
+def run_ts_timing(result_dir, signals, tx_log, blf, trigger_id, offset, commands):
+    """ts_timing on the time series export. Returns the summary part of its results."""
+    opts = [result_dir / signals]
+    if tx_log:
+        opts += ["--tx", result_dir / tx_log]
+    if blf:
+        opts += ["--blf", result_dir / blf]
+    if trigger_id is not None:
+        opts += ["--trigger-id", f"0x{trigger_id:X}"]
+    if offset is not None:
+        opts += ["--offset", offset]
+    cmd = module_cmd("k6u.perfanalysis.ts_timing", *opts, "-o", result_dir / TS_TIMING_JSON,
+                     "--plot", result_dir / TS_TIMING_SVG)
+    show_cmd(cmd, commands, f"output -> {TS_TIMING_TXT}, {TS_TIMING_JSON}, {TS_TIMING_SVG}")
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    (result_dir / TS_TIMING_TXT).write_text(r.stdout, encoding="utf-8")
+    if r.returncode != 0:
+        raise RuntimeError(f"ts_timing failed: {r.stderr.strip()}")
+    with open(result_dir / TS_TIMING_JSON, encoding="utf-8") as f:
+        res = json.load(f)
+    out = {"headline": res["headline"], "records": res["records"], "offset_s": res["offset_s"],
+           "offset_source": res["offset_source"], "record_interval_ms": res["record_interval_ms"],
+           "stale": sum(res["stale"].values()), "sender_ms": res.get("sender_ms"), "plot": res.get("plot")}
+    for key in ("rx", "tx"):
+        b = res.get(key)
+        out[key] = {"latency_ms": b["latency_ms"], "jitter_ms": b["jitter_ms"], "not_found": b["not_found"],
+                    "groups": b["groups"]} if b else None
+    return out
+
+
 # -----------------------------------------------------------------------------
 # Protocol
 # -----------------------------------------------------------------------------
@@ -405,6 +447,31 @@ def stat_row(name, st, extra=None):
     st = st or {}
     return [name, st.get("n"), st.get("mean"), st.get("sd"), st.get("p50"), st.get("p99"), st.get("max"),
             st.get("p99_abs") if extra is None else extra]
+
+
+def protocol_again(result_dir):
+    """--protocol: run ts_timing again on the files of an earlier run, then write the protocol."""
+    with open(result_dir / SUMMARY_NAME, encoding="utf-8") as f:
+        summary = json.load(f)
+    files = summary.setdefault("files", {})
+    if files.get("signals") and (result_dir / files["signals"]).is_file():
+        if (result_dir / TX_LOG_NAME).is_file():
+            files["tx_log"] = TX_LOG_NAME
+        blf_info = summary.get("blf") or {}
+        trc = Path(summary.get("args", {}).get("trc", ""))
+        trig = trc_trigger(trc) if trc.is_file() else None
+        try:
+            summary["ts_timing"] = run_ts_timing(
+                result_dir, files["signals"], files.get("tx_log"), blf_info.get("file"),
+                trig[1] if trig else None, blf_info.get("trigger_box_minus_pc_s"), [])
+            files["ts_timing"] = [TS_TIMING_TXT, TS_TIMING_JSON] + (
+                [TS_TIMING_SVG] if summary["ts_timing"].get("plot") else [])
+        except Exception as e:
+            log(f"ERROR: ts_timing: {e}")
+        with open(result_dir / SUMMARY_NAME, "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2)
+            f.write("\n")
+    write_protocol(result_dir, summary)
 
 
 def write_protocol(result_dir, summary=None):
@@ -495,6 +562,42 @@ def write_protocol(result_dir, summary=None):
     else:
         out += ["Not available."]
 
+    out += ["", "## Time series timing (ts_timing)", ""]
+    tt = summary.get("ts_timing") or {}
+    if tt:
+        out += [f"`{tt.get('headline')}`", "",
+                "L_rx = Tm − receive time of the frame in the BLF (box clock). "
+                "L_tx = Tm − PC transmit time − box/PC offset. Jitter = L − median(L) per channel.", ""]
+        off = tt.get("offset_s")
+        ri = tt.get("record_interval_ms") or {}
+        out += md_table(["Item", "Value"], [
+            ["Time series records", tt.get("records")],
+            ["Record interval p50 / sd / max", f"{ri.get('p50')} / {ri.get('sd')} / {ri.get('max')} ms" if ri else None],
+            ["Stale values (counter unchanged)", tt.get("stale")],
+            ["Box − PC offset", f"{off * 1e3:+.2f} ms ({tt.get('offset_source')})" if off is not None else None],
+        ])
+        rows = []
+        for key, name in (("rx", "L_rx"), ("tx", "L_tx")):
+            b = tt.get(key)
+            if not b:
+                continue
+            rows.append(stat_row(f"{name} latency", b["latency_ms"]))
+            rows.append(stat_row(f"{name} jitter", b["jitter_ms"]))
+            for g, v in (b.get("groups") or {}).items():
+                rows.append(stat_row(f"{name} jitter {g}", v["jitter_ms"]))
+        if tt.get("sender_ms"):
+            rows.append(stat_row("Sender (BLF rx − PC tx − offset)", tt["sender_ms"]))
+        if rows:
+            out += [""] + md_table(["ms", "n", "mean", "sd", "p50", "p99", "max", "p99 \\|x\\|"], rows)
+        if tt.get("plot") and (result_dir / tt["plot"]).is_file():
+            out += ["", f"![Time series timing: TX and RX]({tt['plot']})"]
+        report = result_dir / TS_TIMING_TXT
+        if report.is_file():
+            out += ["", "<details><summary>Full ts_timing report</summary>", "", "```text",
+                    report.read_text(encoding="utf-8").rstrip(), "```", "", "</details>"]
+    else:
+        out += ["Not available."]
+
     out += ["", "## Core0 load", ""]
     header, rows = read_csv_rows(result_dir / files.get("core0_load", CORE0_NAME))
     if header and rows:
@@ -516,6 +619,8 @@ def write_protocol(result_dir, summary=None):
         "signals": "Sequence counter signals from MongoDB (mongo_signals)",
         "blf": "BLF file of the box",
         "blf_timing": "Timestamp accuracy report and metrics (blf_timing)",
+        "tx_log": "PC transmit time of every frame (can_send_trc --tx-log)",
+        "ts_timing": "Time series timing report, metrics and drawing (ts_timing)",
     }
     file_rows = []
     for key, names in files.items():
@@ -570,7 +675,7 @@ def parse_args():
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--protocol":
-        write_protocol(Path(sys.argv[2]))
+        protocol_again(Path(sys.argv[2]))
         print(Path(sys.argv[2]) / PROTOCOL_NAME)
         return 0
     args = parse_args()
@@ -604,8 +709,10 @@ def main():
         wait(args.pre, logger, "idle before sending")
         log(f"can_send_trc {args.profile} {args.trc.name}")
         times = send_trc(args.config.resolve(), args.profile, args.trc.resolve(), result_dir / CAN_LOG_NAME,
-                         commands)
+                         result_dir / TX_LOG_NAME, commands)
         summary["files"]["can_send_trc"] = CAN_LOG_NAME
+        if (result_dir / TX_LOG_NAME).is_file():
+            summary["files"]["tx_log"] = TX_LOG_NAME
         if times:
             summary["send"] = {"t0": times[0], "t1": times[1]}
             log(f"sent: t0 {times[0]}  t1 {times[1]}")
@@ -686,6 +793,21 @@ def main():
         except Exception as e:
             summary["errors"].append(f"BLF: {e}")
             log(f"ERROR: BLF: {e}")
+
+    if summary["files"].get("signals") and (result_dir / summary["files"]["signals"]).is_file():
+        blf_info = summary.get("blf") or {}
+        trig = trc_trigger(args.trc)
+        try:
+            log(f"time series timing -> {TS_TIMING_TXT}")
+            summary["ts_timing"] = run_ts_timing(
+                result_dir, summary["files"]["signals"], summary["files"].get("tx_log"), blf_info.get("file"),
+                trig[1] if trig else None, blf_info.get("trigger_box_minus_pc_s"), commands)
+            summary["files"]["ts_timing"] = [TS_TIMING_TXT, TS_TIMING_JSON] + (
+                [TS_TIMING_SVG] if summary["ts_timing"].get("plot") else [])
+            print((result_dir / TS_TIMING_TXT).read_text(encoding="utf-8"), end="")
+        except Exception as e:
+            summary["errors"].append(f"ts_timing: {e}")
+            log(f"ERROR: ts_timing: {e}")
 
     summary["finished"] = datetime.now(UTC).isoformat(timespec="seconds")
     save_summary()

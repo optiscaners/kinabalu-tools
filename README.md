@@ -110,6 +110,13 @@ lost frames.
 
 [... read more ...](docs/blf_timing.md)
 
+### `ts_timing`
+
+Timing of the box time series (MongoDB): the record time `Tm` against the receive time of the
+same frame in the BLF and its PC transmit time, latency and jitter per channel and channel group.
+
+[... read more ...](docs/ts_timing.md)
+
 ### `can_frame_time`
 
 Prints the duration of a CAN / CAN FD frame on the bus for a nominal and a data bit rate, for one
@@ -120,8 +127,9 @@ DLC or all DLC values.
 ### `run_perf_test`
 
 Runs one test session: serial log of the box in the background, TRC replay with `can_send_trc`,
-then Core0 load (`analyze_core0_load`) and the sequence counter signals between send start and stop
-(`mongo_signals`), all in one result folder.
+then Core0 load (`analyze_core0_load`), the sequence counter signals between send start and stop
+(`mongo_signals`), the BLF with `blf_timing`, the time series timing (`ts_timing`) and a test
+protocol (`run_perf_test.md`), all in one result folder.
 
 [... read more ...](docs/run_perf_test.md)
 
