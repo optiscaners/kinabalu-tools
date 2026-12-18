@@ -102,6 +102,14 @@ name regex and time range. Uses the MongoDB connection saved in VS Code (`estino
 
 [... read more ...](docs/mongo_signals.md)
 
+### `blf_timing`
+
+Measures the timestamp accuracy of a box BLF on a parallel test bus: spread of the channel
+timestamps per frame, interval error of back-to-back frames against the calculated frame length,
+lost frames.
+
+[... read more ...](docs/blf_timing.md)
+
 ### `run_perf_test`
 
 Runs one test session: serial log of the box in the background, TRC replay with `can_send_trc`,

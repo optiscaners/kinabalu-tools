@@ -15,6 +15,10 @@ Usage:
 Zu Beginn werden Box-Seriennummer (FlashRead SerialNumber), Firmware-Version (SoftwareVersionGet)
 und Box-Id (IdGet) abgefragt und als erste Zeile in das Log geschrieben. Antwortet die Box nicht
 (z.B. im Reset gehalten), wird "none" eingetragen und trotzdem geloggt.
+
+Geht die serielle Verbindung verloren (z.B. USB-Adapter abgezogen), wird das im Log vermerkt und
+die Schnittstelle jede Sekunde neu geöffnet (ohne erneute Box-Abfrage), bis das klappt, die
+Logzeit abgelaufen ist oder Ctrl-C gedrückt wird.
 """
 import argparse
 import re
@@ -22,6 +26,8 @@ import sys
 import os
 import time
 from datetime import datetime
+
+import serial
 
 try:
     from k6u.tools.analyze_emmc import DeviceError, Edge2Device
@@ -86,8 +92,26 @@ def log_serial(port, baudrate=115200, log_path=None, duration=-1, timeout=2.0, q
             f.write(header + "\n")
             print(header)
             start = time.time()
-            while (duration < 0 or time.time() - start < duration) and not (stop and stop.is_set()):
-                line = ser.readline().decode("utf-8", errors="ignore").strip()
+
+            def running():
+                return (duration < 0 or time.time() - start < duration) and not (stop and stop.is_set())
+
+            def mark(text):
+                oline = f"{datetime.now().isoformat()} : # serial_log_with_ts: {text}"
+                f.write(oline + "\n")
+                f.flush()
+                safe_print(oline)
+
+            while running():
+                try:
+                    raw = ser.readline()
+                except (serial.SerialException, OSError) as e:
+                    mark(f"serial line lost ({e}), reopening {port}")
+                    if not reopen_serial(ser, running):
+                        break
+                    mark(f"serial line reopened {port}")
+                    continue
+                line = raw.decode("utf-8", errors="ignore").strip()
                 if not line:
                     continue
                 oline = f"{datetime.now().isoformat()} : {line}"
@@ -105,6 +129,25 @@ def log_serial(port, baudrate=115200, log_path=None, duration=-1, timeout=2.0, q
     if log_path:
         safe_print(f"Logged {line_count} lines to {log_path}")
     return log_path
+
+
+def reopen_serial(ser, running, interval=1.0):
+    """Close the port and try to open it again (same settings) every interval seconds.
+
+    Returns True when the port is open again, False when running() turned False first.
+    """
+    try:
+        ser.close()
+    except (serial.SerialException, OSError):
+        pass
+    while running():
+        time.sleep(interval)
+        try:
+            ser.open()
+            return True
+        except (serial.SerialException, OSError):
+            pass
+    return False
 
 
 def safe_print(msg, file=None):
