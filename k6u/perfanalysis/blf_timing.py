@@ -73,8 +73,12 @@ def _stuff_count(bits):
     return count
 
 
-def frame_bits(can_id, extended, fd, brs, data):
-    """(bits at the nominal rate, bits at the data rate) of one frame incl. 3 bits intermission."""
+def frame_bits(can_id, extended, fd, brs, data, stuffing=True):
+    """(bits at the nominal rate, bits at the data rate) of one frame incl. 3 bits intermission.
+
+    stuffing=False leaves out the dynamic stuff bits (the fixed stuff bits of the CAN FD CRC stay).
+    """
+    stuff_count = _stuff_count if stuffing else (lambda bits: 0)
     data_bits = [b for byte in data for b in _bits(byte, 8)]
     dlc = len(data) if not fd else FD_DLC_LEN.index(len(data))
     if extended:
@@ -85,11 +89,11 @@ def frame_bits(can_id, extended, fd, brs, data):
         ctrl = [0, 0, 0, *_bits(dlc, 4)]  # standard: RTR, IDE, r0; extended: RTR, r1, r0; DLC
         stuffed = head + ctrl + data_bits
         stuffed += _bits(_crc15(stuffed), 15)
-        return len(stuffed) + _stuff_count(stuffed) + 1 + 2 + 7 + 3, 0
+        return len(stuffed) + stuff_count(stuffed) + 1 + 2 + 7 + 3, 0
     # CAN FD: RRS, (IDE), FDF, res, BRS | ESI, DLC, data, stuff count, CRC (fixed stuff bits)
     arb = head + ([0] if extended else [0, 0]) + [1, 0, 1 if brs else 0]
     dat = [0, *_bits(dlc, 4), *data_bits]
-    n_dyn = _stuff_count(arb + dat)
+    n_dyn = stuff_count(arb + dat)
     crc_len = 17 if len(data) <= 16 else 21
     fixed = math.ceil((4 + crc_len) / 4)  # fixed stuff bits incl. the one before the stuff count
     data_phase = len(dat) + n_dyn + 4 + crc_len + fixed + 1  # up to and incl. the CRC delimiter

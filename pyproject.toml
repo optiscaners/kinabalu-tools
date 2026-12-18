@@ -42,6 +42,7 @@ analyze_core0_load = "k6u.perfanalysis.analyze_core0_load:main"
 mongo_signals = "k6u.perfanalysis.mongo_signals:main"
 run_perf_test = "k6u.perfanalysis.run_perf_test:main"
 blf_timing = "k6u.perfanalysis.blf_timing:main"
+can_frame_time = "k6u.perfanalysis.can_frame_time:main"
 
 [dependency-groups]
 dev = [

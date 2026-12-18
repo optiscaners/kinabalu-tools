@@ -19,6 +19,7 @@
 | [analyze_core0_load](analyze_core0_load.md) | Core0 load (min / mean / max of `Core0DebugCount`) per box serial log, CAN idle and active |
 | [mongo_signals](mongo_signals.md) | Retrieve box signal data from MongoDB as CSV (credentials from VS Code) |
 | [blf_timing](blf_timing.md) | Timestamp accuracy of a box BLF on a parallel test bus: spread between channels, interval error, lost frames |
+| [can_frame_time](can_frame_time.md) | Duration of a CAN / CAN FD frame on the bus per DLC for a nominal and data bit rate |
 | [run_perf_test](run_perf_test.md) | Run one test session: serial log, TRC replay, Core0 load and MongoDB signal export into a result folder |
 
 See also [development.md](development.md) for setup, linting and project layout.

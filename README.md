@@ -110,6 +110,13 @@ lost frames.
 
 [... read more ...](docs/blf_timing.md)
 
+### `can_frame_time`
+
+Prints the duration of a CAN / CAN FD frame on the bus for a nominal and a data bit rate, for one
+DLC or all DLC values.
+
+[... read more ...](docs/can_frame_time.md)
+
 ### `run_perf_test`
 
 Runs one test session: serial log of the box in the background, TRC replay with `can_send_trc`,
